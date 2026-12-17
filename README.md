@@ -1,5 +1,8 @@
 # EU-Standard Website Auditor
 
+**Live Web App:** https://zain5hah.github.io/eu-website-auditor/  
+**Repository:** https://github.com/Zain5hah/eu-website-auditor
+
 A **100% deterministic, zero-AI, zero-API-key** security, link-integrity, and EU compliance auditing web application built with TypeScript, React, Vite, and `acorn`.
 
 Designed to audit AI-generated ("vibe-coded") websites, source repositories, and client-accessible live URLs directly in the browser without sending code or secrets to any external LLM or third-party proxy.

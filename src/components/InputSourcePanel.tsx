@@ -84,6 +84,11 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
 
   return (
     <section className="card input-panel" aria-label="Audit Input Source">
+      {isScanning && (
+        <div className="scan-progress-bar" aria-hidden="true">
+          <div className="scan-progress-beam" />
+        </div>
+      )}
       <div className="input-panel-top">
         <div className="mode-tabs" role="tablist" aria-label="Input Modes">
           <button

@@ -7,6 +7,10 @@ import {
   FileJson,
   FileText,
   Lock,
+  Github,
+  Cpu,
+  Globe,
+  Link2,
 } from 'lucide-react';
 import type { AuditReport, EUStandard, ScannedFile, Severity } from './types/audit';
 import {
@@ -158,6 +162,13 @@ export function App(): React.ReactElement {
 
   return (
     <div className="app-shell">
+      <div className="ambient-canvas" aria-hidden="true">
+        <div className="ambient-orb ambient-orb--1" />
+        <div className="ambient-orb ambient-orb--2" />
+        <div className="ambient-orb ambient-orb--3" />
+        <div className="ambient-grid" />
+      </div>
+
       <header className="app-header">
         <div className="header-inner">
           <div className="brand">
@@ -168,6 +179,7 @@ export function App(): React.ReactElement {
               <h1 className="brand-title">EU-Standard Zero-API Website Auditor</h1>
               <div className="brand-subtitle">
                 <span className="zero-api-badge">
+                  <span className="live-dot" aria-hidden="true" />
                   <Lock size={10} />
                   ZERO API KEYS • 100% LOCAL
                 </span>
@@ -177,6 +189,16 @@ export function App(): React.ReactElement {
           </div>
 
           <div className="header-actions">
+            <a
+              className="btn"
+              href="https://github.com/Zain5hah/eu-website-auditor"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="View open-source repository on GitHub"
+            >
+              <Github size={15} />
+              GitHub
+            </a>
             {report && (
               <>
                 <button
@@ -214,6 +236,32 @@ export function App(): React.ReactElement {
       </header>
 
       <main className="main-container">
+        <section className="card hero-banner" aria-label="Auditor Overview">
+          <div className="hero-copy">
+            <span className="hero-kicker">Deterministic EU Security &amp; Compliance Engine</span>
+            <h2 className="hero-headline">
+              Audit AI-generated websites, source repos, and live URLs with zero AI or API keys
+            </h2>
+            <p className="hero-desc">
+              Runs 100% locally in your browser via Acorn AST parsing, lexical rules, link-graph checks, and supply-chain verification.
+            </p>
+          </div>
+          <div className="hero-pills">
+            <span className="hero-pill">
+              <Cpu size={13} color="var(--accent-primary)" />
+              {ALL_RULES.length} EU/OWASP Rule Units
+            </span>
+            <span className="hero-pill">
+              <Link2 size={13} color="var(--accent-secondary)" />
+              Link &amp; Package Graph
+            </span>
+            <span className="hero-pill">
+              <Globe size={13} color="var(--status-pass)" />
+              Live URL CORS Transparency
+            </span>
+          </div>
+        </section>
+
         <InputSourcePanel
           isScanning={isScanning}
           errorMessage={errorMessage}
@@ -226,10 +274,11 @@ export function App(): React.ReactElement {
         />
 
         {report && (
-          <>
+          <div className="results-stack" key={`${report.timestamp}-${report.sourceLabel}`}>
             <div className="summary-grid">
               <ScoreGauge
                 report={report}
+                isScanning={isScanning}
                 activeSeverity={severityFilter}
                 onSelectSeverity={setSeverityFilter}
               />
@@ -249,7 +298,7 @@ export function App(): React.ReactElement {
               onSeverityChange={setSeverityFilter}
               onStandardChange={setStandardFilter}
             />
-          </>
+          </div>
         )}
       </main>
 

@@ -115,11 +115,17 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
               ? 'PASS'
               : `${item.total} ISSUE${item.total === 1 ? '' : 'S'}`;
 
+          const statusModifier = isUnverifiedLiveBlock
+            ? 'eu-card--unverified'
+            : isPassing
+              ? 'eu-card--pass'
+              : 'eu-card--fail';
+
           return (
             <button
               key={std}
               type="button"
-              className={`eu-card ${isActive ? 'active-filter' : ''}`}
+              className={`eu-card ${statusModifier} ${isActive ? 'active-filter' : ''}`}
               onClick={() => onSelectStandard(isActive ? 'ALL' : std)}
             >
               <div className="eu-card-header">
