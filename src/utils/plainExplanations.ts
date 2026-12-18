@@ -89,10 +89,21 @@ export function getPlainExplanation(finding: PlainExplanationInput): string {
     case 'missing-rate-limit':
       return "There's no speed limit on this sensitive route, so bots can hammer it thousands of times to guess passwords.";
 
-    case 'auth-session-security':
+    case 'auth-session-security': {
+      if (
+        title.includes('localstorage') ||
+        title.includes('sessionstorage') ||
+        title.includes('browser')
+      ) {
+        return 'Saving passwords or login tokens in browser storage lets any malicious script on the page steal them.';
+      }
       return "Login tokens or encrypted connections aren't checked strictly enough, making it easier for attackers to impersonate users.";
+    }
 
     case 'enterprise-breach-controls': {
+      if (title.includes('settimeout') || title.includes('setinterval')) {
+        return 'Passing plain text into timers runs it like raw code, letting attackers sneak in harmful scripts.';
+      }
       if (
         title.includes('eval') ||
         title.includes('yaml') ||
@@ -116,6 +127,59 @@ export function getPlainExplanation(finding: PlainExplanationInput): string {
         return 'Errors in a critical security check are being silently ignored instead of blocking the request.';
       }
       return 'Dangerous functions or exposed error details can give attackers a blueprint or direct way to run code on your server.';
+    }
+
+    case 'gdpr-tracking-consent': {
+      if (
+        title.includes('dark pattern') ||
+        title.includes('checkbox') ||
+        title.includes('accept all')
+      ) {
+        return 'This cookie popup nudges visitors into saying yes with pre-ticked boxes or a missing Reject All button, breaking privacy rules.';
+      }
+      if (title.includes('document.cookie') || title.includes('cookie write')) {
+        return 'Your page saves browser cookies right away without asking permission or marking them safe, exposing visitor data.';
+      }
+      if (title.includes('font') || title.includes('cdn')) {
+        return 'Loading fonts or helper libraries from outside servers shares visitor IP addresses before they agree to it.';
+      }
+      if (title.includes('tracker')) {
+        return 'Analytics or ad trackers start watching visitors and sharing their data before they even click Accept.';
+      }
+      return 'Your site loads trackers, external fonts, or cookies before visitors give clear consent, breaking privacy rules.';
+    }
+
+    case 'client-supply-chain-hygiene': {
+      if (title.includes('tailwind') || title.includes('cdn.tailwindcss.com')) {
+        return 'This page relies on a live styling script meant only for quick demos, which slows loading and weakens browser defenses.';
+      }
+      if (title.includes('inline') && title.includes('event handler')) {
+        return 'Putting click actions directly inside HTML tags stops your site from turning on stronger script-blocking rules.';
+      }
+      if (
+        title.includes('integrity') ||
+        title.includes('stylesheet') ||
+        title.includes('<script>')
+      ) {
+        return 'External files load without a safety fingerprint, so if that outside server gets hacked, visitors get unsafe code.';
+      }
+      return 'Outside scripts or inline HTML triggers weaken browser protections and leave visitors exposed if a vendor is hacked.';
+    }
+
+    case 'eu-hardening-accessibility': {
+      if (title.includes('referrer')) {
+        return 'When visitors click an outside link, their browser may pass along full page addresses that leak private details.';
+      }
+      if (title.includes('generator') || title.includes('fingerprint')) {
+        return 'Your page advertises which software version built it, giving attackers clues about known bugs to target.';
+      }
+      if (title.includes('<img>') || title.includes('alt attribute')) {
+        return 'This image has no text description, so visitors using screen readers cannot tell what it shows.';
+      }
+      if (title.includes('<input>') || title.includes('label')) {
+        return 'This form box has no readable label, making it confusing or unusable for people relying on screen readers.';
+      }
+      return 'Missing browser privacy tags or screen-reader labels leak site clues or block visitors with disabilities.';
     }
 
     case 'LINK-001':

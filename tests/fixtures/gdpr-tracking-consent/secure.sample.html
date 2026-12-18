@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self' https://fonts.googleapis.com; object-src 'none'; base-uri 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>GDPR-Compliant Tracking &amp; Consent</title>
+    <script type="text/plain" data-cookieconsent="statistics" src="https://www.googletagmanager.com/gtag/js?id=G-DEMO1234" integrity="sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC" crossorigin="anonymous"></script>
+  </head>
+  <body>
+    <main>
+      <h1>EU Storefront</h1>
+    </main>
+    <div id="cookie-consent-banner" class="cookie-banner">
+      <p>Manage your privacy preferences before enabling optional cookies.</p>
+      <label><input type="checkbox" name="analytics" /> Analytics</label>
+      <label><input type="checkbox" name="marketing" /> Personalised Ads</label>
+      <button type="button" id="reject-all">Reject All</button>
+      <button type="button" id="accept-all">Accept All</button>
+    </div>
+    <script>
+      if (!document.cookie.includes('cookie_consent=')) {
+        document.cookie = 'cookie_consent=necessary; Path=/; Secure; SameSite=Lax';
+      }
+      window.__tcfapi('addEventListener', 2, (tcData, success) => {
+        if (success && tcData.purpose?.consents?.[1]) {
+          gtag('config', 'G-DEMO1234');
+        }
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self' https://fonts.googleapis.com; object-src 'none'; base-uri 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>Vulnerable GDPR Consent &amp; Tracking</title>
+    <script src="https://www.googletagmanager.com/gtag/js?id=G-DEMO1234" integrity="sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC" crossorigin="anonymous"></script>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&amp;display=swap" integrity="sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC" crossorigin="anonymous" />
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Roboto&display=swap');
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>EU Storefront</h1>
+    </main>
+    <div id="cookie-consent-banner" class="cookie-banner">
+      <p>We use cookies for analytics and personalised ads.</p>
+      <label><input type="checkbox" name="ads" checked /> Personalised Ads</label>
+      <button type="button">Accept All</button>
+    </div>
+    <script>
+      window.dataLayer = window.dataLayer || [];
+      function gtag() { window.dataLayer.push(arguments); }
+      gtag('config', 'G-DEMO1234');
+      document.cookie = '_ga=GA1.2.999999; Path=/';
+    </script>
+  </body>
+</html>

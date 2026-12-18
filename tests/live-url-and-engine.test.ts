@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   checkLinkGraph,
   detectPackages,
+  detectScriptLanguage,
   exportReportAsJson,
   exportReportAsMarkdown,
+  isInvalidRelayStub,
   loadFolderFiles,
   loadFromLiveUrl,
   loadLiveWebsiteUrl,
@@ -604,5 +606,502 @@ describe('Zero-AI / Zero-API-Key Deterministic Guarantee', () => {
       expect(aiEndpointRegex.test(content), `Forbidden AI API endpoint in ${filePath}`).toBe(false);
       expect(concreteAiKeyRegex.test(content), `Forbidden AI API key literal in ${filePath}`).toBe(false);
     }
+  });
+});
+
+describe('R1 Multi-Tier Local Audit Proxy, Relay Chain & Stub Validation', () => {
+  it('uses Tier 2 local-proxy when direct CORS fails, forwards origin security headers to scanner, and fetches assets/probes via proxy', async () => {
+    const html = [
+      '<!doctype html>',
+      '<html lang="de">',
+      '  <head>',
+      '    <title>Lidl Bewerbung</title>',
+      '    <script src="/assets/app.js"></script>',
+      '  </head>',
+      '  <body>',
+      '    <a href="/jobs">Jobs</a>',
+      '    <a href="/missing">Missing</a>',
+      '  </body>',
+      '</html>',
+    ].join('\n');
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.mode === 'cors' && url === 'https://jobs.lidl.de/bewerbung') {
+        throw new TypeError('CORS blocked');
+      }
+      if (url === '/__audit_proxy?url=https%3A%2F%2Fjobs.lidl.de%2Fbewerbung') {
+        return createMockResponse(
+          JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: 'https://jobs.lidl.de/bewerbung',
+            contentType: 'text/html; charset=utf-8',
+            headers: {
+              'content-security-policy':
+                "default-src 'self'; script-src 'self'; frame-ancestors 'none'",
+              'x-frame-options': 'DENY',
+              'referrer-policy': 'strict-origin-when-cross-origin',
+            },
+            body: html,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url === '/__audit_proxy?url=https%3A%2F%2Fjobs.lidl.de%2Fassets%2Fapp.js') {
+        return createMockResponse(
+          JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: 'https://jobs.lidl.de/assets/app.js',
+            contentType: 'application/javascript',
+            headers: {},
+            body: 'export const ready = true;\n',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url === '/__audit_proxy?url=https%3A%2F%2Fjobs.lidl.de%2Fjobs&method=HEAD') {
+        return createMockResponse(
+          JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: 'https://jobs.lidl.de/jobs',
+            contentType: 'text/html',
+            headers: {},
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url === '/__audit_proxy?url=https%3A%2F%2Fjobs.lidl.de%2Fmissing&method=HEAD') {
+        return createMockResponse(
+          JSON.stringify({
+            ok: true,
+            status: 404,
+            finalUrl: 'https://jobs.lidl.de/missing',
+            contentType: 'text/html',
+            headers: {},
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const result = await loadFromLiveUrl('https://jobs.lidl.de/bewerbung', { fetchFn: fetchMock });
+
+    expect(result.liveAudit.fetchStrategy).toBe('local-proxy');
+    expect(result.liveAudit.corsStatus).toBe('accessible');
+    expect(result.liveAudit.corsBlocked).toBe(false);
+    expect(result.files.map((f) => f.path)).toEqual([
+      'bewerbung/index.html',
+      'assets/app.js',
+    ]);
+    expect(result.liveAudit.probedLinks).toBe(2);
+    expect(result.liveAudit.probedBrokenLinks).toBe(1);
+
+    const strictReport = runAudit(result.files, ALL_RULES, result.sourceLabel, {
+      liveAudit: result.liveAudit,
+    });
+    // HTTP headers already provide strict CSP, X-Frame-Options, and Referrer-Policy
+    expect(
+      strictReport.findings.some((f) => /missing Content-Security-Policy/i.test(f.title)),
+    ).toBe(false);
+    expect(
+      strictReport.findings.some((f) => /clickjacking/i.test(f.title)),
+    ).toBe(false);
+    expect(
+      strictReport.findings.some((f) => /referrer/i.test(f.title)),
+    ).toBe(false);
+    expect(
+      strictReport.findings.some((f) => f.ruleId === 'LINK-001' && f.title.includes('HTTP 404')),
+    ).toBe(true);
+  });
+
+  it('flags missing CSP, missing clickjacking protection, and missing/weak Referrer-Policy in local-proxy mode when origin headers omit them', async () => {
+    const html = '<!doctype html><html><head><title>Unhardened</title></head><body></body></html>';
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.mode === 'cors') {
+        throw new TypeError('CORS blocked');
+      }
+      if (url.startsWith('/__audit_proxy?')) {
+        return createMockResponse(
+          JSON.stringify({
+            ok: true,
+            status: 200,
+            finalUrl: 'https://unhardened.example.eu/',
+            contentType: 'text/html; charset=utf-8',
+            headers: {
+              'referrer-policy': 'unsafe-url',
+            },
+            body: html,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const result = await loadFromLiveUrl('https://unhardened.example.eu/', { fetchFn: fetchMock });
+    const report = runAudit(result.files, ALL_RULES, result.sourceLabel, {
+      liveAudit: result.liveAudit,
+    });
+
+    expect(
+      report.findings.some((f) => /missing Content-Security-Policy/i.test(f.title)),
+    ).toBe(true);
+    expect(
+      report.findings.some((f) => /missing clickjacking protection/i.test(f.title) && f.severity === 'LOW'),
+    ).toBe(true);
+    expect(
+      report.findings.some((f) => /Weak Referrer-Policy header/i.test(f.title) && f.severity === 'LOW'),
+    ).toBe(true);
+  });
+
+  it('cascades Tier 3 public relays (allorigins Akamai stub -> codetabs 521 -> r.jina.ai HTML) and never calls r.jina.ai for .js assets', async () => {
+    const akamaiStub =
+      '<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY><H1>Access Denied</H1>You don\'t have permission to access "http://jobs.lidl.de/" on this server.</BODY></HTML>';
+    const validHtml = [
+      '<!doctype html>',
+      '<html lang="de">',
+      '  <head>',
+      '    <title>Lidl Jobs</title>',
+      '    <script src="/assets/careers.js"></script>',
+      '  </head>',
+      '  <body><main>Jobs</main></body>',
+      '</html>',
+    ].join('\n');
+
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      requestedUrls.push(url);
+
+      if (url.startsWith('/__audit_proxy')) {
+        return createMockResponse('Not Found', {
+          status: 404,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      if (url.startsWith('https://api.allorigins.win/raw?url=https%3A%2F%2Fjobs.lidl.de%2Fbewerbung')) {
+        return createMockResponse(akamaiStub, { status: 200, headers: { 'content-type': 'text/html' } });
+      }
+      if (url.startsWith('https://api.allorigins.win/get?url=https%3A%2F%2Fjobs.lidl.de%2Fbewerbung')) {
+        return createMockResponse(
+          JSON.stringify({ contents: akamaiStub, status: { http_code: 403 } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('https://api.codetabs.com/v1/proxy/?quest=https%3A%2F%2Fjobs.lidl.de%2Fbewerbung')) {
+        return createMockResponse('Origin unreachable', { status: 521 });
+      }
+      if (url === 'https://r.jina.ai/https://jobs.lidl.de/bewerbung') {
+        expect((init?.headers as Record<string, string>)?.['X-Return-Format']).toBe('html');
+        return createMockResponse(validHtml, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (url.includes('careers.js')) {
+        throw new TypeError('Relay unavailable for JS');
+      }
+      throw new TypeError('Direct CORS blocked');
+    }) as unknown as typeof fetch;
+
+    const result = await loadFromLiveUrl('https://jobs.lidl.de/bewerbung', { fetchFn: fetchMock });
+
+    expect(result.liveAudit.fetchStrategy).toBe('public-cors-relay');
+    expect(result.liveAudit.relayHost).toBe('r.jina.ai');
+    expect(result.liveAudit.corsStatus).toBe('accessible');
+    expect(result.files[0]?.language).toBe('html');
+    expect(requestedUrls.some((u) => u.startsWith('https://r.jina.ai/') && u.includes('careers.js'))).toBe(
+      false,
+    );
+  });
+
+  it('rejects Markdown responses from r.jina.ai instead of auditing Markdown as HTML', async () => {
+    const markdownPayload = [
+      'Title: Example Site',
+      '',
+      'URL Source: https://example.eu/',
+      '',
+      'Markdown Content:',
+      '# Welcome',
+    ].join('\n');
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/__audit_proxy')) {
+        return createMockResponse('Not Found', { status: 404, headers: { 'content-type': 'text/html' } });
+      }
+      if (url === 'https://r.jina.ai/https://example.eu/') {
+        return createMockResponse(markdownPayload, {
+          status: 200,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
+      if (init?.mode === 'no-cors') {
+        return createMockResponse('', { status: 0, type: 'opaque' });
+      }
+      throw new TypeError('Blocked');
+    }) as unknown as typeof fetch;
+
+    const res = await loadFromLiveUrl('https://example.eu/', { fetchFn: fetchMock });
+    expect(res.files).toEqual([]);
+    expect(res.liveAudit.corsStatus).toBe('cors-blocked');
+  });
+
+  it('isInvalidRelayStub rejects Akamai/Cloudflare/proxy/JSON error stubs while allowing short valid HTML', () => {
+    expect(
+      isInvalidRelayStub(
+        '<html><head><title>Access Denied</title></head><body>You don\'t have permission to access this resource.</body></html>',
+        200,
+      ),
+    ).toBe(true);
+    expect(
+      isInvalidRelayStub(
+        '<html><head><title>Attention Required! | Cloudflare</title></head><body>cf-error-details</body></html>',
+        200,
+      ),
+    ).toBe(true);
+    expect(isInvalidRelayStub('<html><body>Error 521 Web server is down</body></html>', 200)).toBe(true);
+    expect(
+      isInvalidRelayStub('<html><head><title>502 Bad Gateway</title></head></html>', 200),
+    ).toBe(true);
+    expect(isInvalidRelayStub('{"error":"Blocked upstream"}', 200)).toBe(true);
+    expect(isInvalidRelayStub('<html><body>Hi</body></html>', 500)).toBe(true);
+
+    // Valid short HTML must NOT be rejected by byte length alone
+    expect(isInvalidRelayStub('<html><body>Hi</body></html>', 200)).toBe(false);
+    expect(isInvalidRelayStub('<!doctype html><html><head><title>OK</title></head></html>', 200)).toBe(
+      false,
+    );
+  });
+
+  it('/__audit_proxy Vite middleware blocks localhost, private IPs, IPv6-mapped IPv4, non-canonical IPs, userinfo, and metadata URLs', async () => {
+    interface MockReq {
+      method?: string;
+      url?: string;
+    }
+    interface MockRes {
+      statusCode: number;
+      writableEnded: boolean;
+      setHeader: (name: string, val: string) => void;
+      end: (chunk?: unknown) => void;
+    }
+    type ProxyMiddleware = (req: MockReq, res: MockRes, next: () => void) => void;
+
+    interface ProxyPlugin {
+      name?: string;
+      configureServer?: (server: {
+        middlewares: { use: (route: string, fn: ProxyMiddleware) => void };
+      }) => void;
+    }
+
+    const viteConfigPath = '../vite.config.ts';
+    const imported = (await import(/* @vite-ignore */ viteConfigPath)) as {
+      default: { plugins?: Array<ProxyPlugin | ProxyPlugin[]> };
+    };
+
+    const plugins = (imported.default.plugins ?? []).flat() as ProxyPlugin[];
+    const proxyPlugin = plugins.find((p) => p?.name === 'eu-auditor-local-proxy');
+    expect(proxyPlugin).toBeDefined();
+
+    let registeredHandler: ProxyMiddleware | undefined;
+
+    proxyPlugin!.configureServer!({
+      middlewares: {
+        use: (route: string, fn: ProxyMiddleware) => {
+          if (route === '/__audit_proxy') {
+            registeredHandler = fn;
+          }
+        },
+      },
+    });
+    expect(registeredHandler).toBeDefined();
+
+    const invokeProxy = async (urlPath: string, method = 'GET') => {
+      return await new Promise<{ statusCode: number; payload: Record<string, unknown> }>(
+        (resolve) => {
+          const headers = new Map<string, string>();
+          const req: MockReq = { method, url: urlPath };
+          const res: MockRes = {
+            statusCode: 200,
+            writableEnded: false,
+            setHeader: (name: string, val: string) => {
+              headers.set(name.toLowerCase(), val);
+            },
+            end: (chunk?: unknown) => {
+              res.writableEnded = true;
+              resolve({
+                statusCode: res.statusCode,
+                payload: JSON.parse(String(chunk ?? '{}')) as Record<string, unknown>,
+              });
+            },
+          };
+
+          registeredHandler!(req, res, () => {
+            resolve({ statusCode: 404, payload: { skipped: true } });
+          });
+        },
+      );
+    };
+
+    const blockedTargets = [
+      'http://127.0.0.1/',
+      'http://localhost:3000/',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://10.0.0.1/internal',
+      'http://172.16.0.5/',
+      'http://192.168.1.1/',
+      'http://[::1]/',
+      'http://[::ffff:127.0.0.1]/',
+      'http://[::ffff:7f00:1]/',
+      'http://user:pass@example.com/',
+      'http://2130706433/',
+      'http://0x7f000001/',
+      'file:///etc/passwd',
+    ];
+
+    for (const target of blockedTargets) {
+      const result = await invokeProxy(`/__audit_proxy?url=${encodeURIComponent(target)}`);
+      expect(result.statusCode).toBe(200);
+      expect(result.payload.ok, `Expected SSRF block for ${target}`).toBe(false);
+      expect(result.payload.status).toBe(400);
+    }
+
+    const postResult = await invokeProxy('/__audit_proxy?url=https%3A%2F%2Fexample.com%2F', 'POST');
+    expect(postResult.payload.ok).toBe(false);
+    expect(postResult.payload.status).toBe(405);
+  });
+});
+
+describe('R2 Deterministic Language Auto-Detector & Pasted Code Override', () => {
+  it.each([
+    {
+      name: 'TypeScript',
+      code: 'interface Order { id: string; }\nexport function getOrder(id: string): Order { return { id }; }',
+      expectedLang: 'ts',
+      expectedMixed: false,
+    },
+    {
+      name: 'React TSX',
+      code: 'import React from "react";\nexport function Card({ title }: { title: string }) { return <div className="p-2">{title}</div>; }',
+      expectedLang: 'tsx',
+      expectedMixed: false,
+    },
+    {
+      name: 'JavaScript',
+      code: 'const el = document.getElementById("app");\nwindow.addEventListener("load", () => console.log(el));',
+      expectedLang: 'js',
+      expectedMixed: false,
+    },
+    {
+      name: 'React JSX',
+      code: 'export function Badge({ label }) {\n  return <span className="badge">{label}</span>;\n}',
+      expectedLang: 'jsx',
+      expectedMixed: false,
+    },
+    {
+      name: 'CSS',
+      code: ':root { --bg: #050508; }\n.card { color: var(--bg); padding: 12px; }',
+      expectedLang: 'css',
+      expectedMixed: false,
+    },
+    {
+      name: 'JSON',
+      code: '{"service": "auditor", "enabled": true}',
+      expectedLang: 'json',
+      expectedMixed: false,
+      expectedFilename: 'data.json',
+    },
+    {
+      name: 'package.json',
+      code: '{"name": "demo", "dependencies": {"react": "19.0.0"}}',
+      expectedLang: 'json',
+      expectedMixed: false,
+      expectedFilename: 'package.json',
+    },
+    {
+      name: 'Environment (.env)',
+      code: 'PORT=3000\nJWT_SECRET=demo_secret_value\nNODE_ENV=production',
+      expectedLang: 'env',
+      expectedMixed: false,
+      expectedFilename: '.env',
+    },
+    {
+      name: 'Environment (.env with JSON value)',
+      code: 'PORT=3000\nDB_PASSWORD=Secret123\nFIREBASE_CONFIG={"projectId":"demo"}',
+      expectedLang: 'env',
+      expectedMixed: false,
+      expectedFilename: '.env',
+    },
+    {
+      name: 'SQL',
+      code: 'SELECT id, email FROM users WHERE active = 1;',
+      expectedLang: 'sql',
+      expectedMixed: false,
+    },
+    {
+      name: 'PHP',
+      code: '<?php\n$user = $_GET["name"];\necho htmlspecialchars($user);\n?>',
+      expectedLang: 'other',
+      expectedMixed: false,
+      expectedFilename: 'script.php',
+    },
+    {
+      name: 'Python',
+      code: 'import os\ndef handler(event):\n    return os.getenv("PORT")',
+      expectedLang: 'other',
+      expectedMixed: false,
+      expectedFilename: 'script.py',
+    },
+  ])('detects single-language $name accurately', ({ code, expectedLang, expectedMixed, expectedFilename }) => {
+    const res = detectScriptLanguage(code);
+    expect(res.primaryLanguage).toBe(expectedLang);
+    expect(res.isMixed).toBe(expectedMixed);
+    if (expectedFilename) {
+      expect(res.suggestedFilename).toBe(expectedFilename);
+    }
+  });
+
+  it('detects mixed HTML + Embedded JS/CSS, standalone <script>, and avoids misclassifying JS HTML template strings', () => {
+    const mixedHtml = [
+      '<!doctype html>',
+      '<html>',
+      '  <head><style>body { color: #111; }</style></head>',
+      '  <body>',
+      '    <div id="app"></div>',
+      '    <script>eval("1 + 1");</script>',
+      '  </body>',
+      '</html>',
+    ].join('\n');
+    const mixedRes = detectScriptLanguage(mixedHtml);
+    expect(mixedRes.primaryLanguage).toBe('html');
+    expect(mixedRes.isMixed).toBe(true);
+    expect(mixedRes.embeddedLanguages).toEqual(['js', 'css']);
+    expect(mixedRes.displayLabel).toBe('HTML + Embedded JS/CSS (.html)');
+
+    const standaloneScript = '<script>\n  localStorage.setItem("token", "abc");\n</script>';
+    const standaloneRes = detectScriptLanguage(standaloneScript);
+    expect(standaloneRes.primaryLanguage).toBe('html');
+    expect(standaloneRes.isMixed).toBe(true);
+    expect(standaloneRes.embeddedLanguages).toEqual(['js']);
+
+    const jsWithHtmlTemplate =
+      'const tpl = `<div class="select-none"><button>Click</button></div>`;\nconsole.log(tpl);';
+    const jsTemplateRes = detectScriptLanguage(jsWithHtmlTemplate);
+    expect(jsTemplateRes.primaryLanguage).toBe('js');
+    expect(jsTemplateRes.isMixed).toBe(false);
+  });
+
+  it('loadPastedCode respects explicit languageOverride when provided', () => {
+    const files = loadPastedCode('const x = 1;', 'custom.txt', 'js');
+    expect(files).toEqual([{ path: 'custom.txt', content: 'const x = 1;', language: 'js' }]);
+
+    const htmlOverride = loadPastedCode('<div>Hi</div>', 'snippet.ts', 'html');
+    expect(htmlOverride[0]?.language).toBe('html');
   });
 });

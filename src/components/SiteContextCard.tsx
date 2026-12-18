@@ -18,7 +18,7 @@ interface SiteContextCardProps {
 const STRATEGY_LABEL: Record<string, string> = {
   direct: 'Direct Browser Fetch',
   'github-raw': 'GitHub Raw Source',
-  'public-cors-relay': 'Public CORS Relay (api.allorigins.win)',
+  'local-proxy': 'Local Audit Proxy (Full Headers & HTML)',
 };
 
 export const SiteContextCard: React.FC<SiteContextCardProps> = ({ report }) => {
@@ -31,8 +31,12 @@ export const SiteContextCard: React.FC<SiteContextCardProps> = ({ report }) => {
 
   const sizeKb = (ctx.htmlBytes / 1024).toFixed(1);
   const strategyText =
-    (liveAudit.fetchStrategy && STRATEGY_LABEL[liveAudit.fetchStrategy]) ||
-    'Direct Browser Fetch';
+    liveAudit.fetchStrategy === 'public-cors-relay'
+      ? liveAudit.relayHost
+        ? `Public CORS Relay (${liveAudit.relayHost})`
+        : 'Public CORS Relay'
+      : (liveAudit.fetchStrategy && STRATEGY_LABEL[liveAudit.fetchStrategy]) ||
+        'Direct Browser Fetch';
 
   return (
     <section

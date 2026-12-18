@@ -4,6 +4,7 @@ import {
   extractEnclosingBlock,
   getLineAndColumn,
   isCodeFile,
+  maskHtmlToInlineScriptsPreserveLines,
   scanPatterns,
   stripCommentsPreserveLines,
   stripHtmlCommentsPreserveLines,
@@ -134,8 +135,10 @@ export const clientPriceTamperingRule: AuditRule = {
   scan(file: ScannedFile): AuditFinding[] {
     if (file.language === 'html') {
       const cleanedHtml = stripHtmlCommentsPreserveLines(file.content);
-      const findings: AuditFinding[] = [];
-      scanHiddenPriceInputs(file, cleanedHtml, findings, new Set());
+      const inlineScriptCode = maskHtmlToInlineScriptsPreserveLines(file.content);
+      const findings = scanPatterns(file, inlineScriptCode, CODE_PATTERNS, RULE_META);
+      const seenKeys = new Set<string>(findings.map((f) => `${f.title}:${f.line}`));
+      scanHiddenPriceInputs(file, cleanedHtml, findings, seenKeys);
       return findings;
     }
 

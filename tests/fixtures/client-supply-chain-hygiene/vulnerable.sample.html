@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>Vulnerable Client Supply Chain</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://static.example.eu/vendor.js"></script>
+    <link rel="stylesheet" href="https://static.example.eu/theme.css" integrity="sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC" />
+  </head>
+  <body>
+    <button type="button" onclick="handleCheckout()">Checkout</button>
+  </body>
+</html>

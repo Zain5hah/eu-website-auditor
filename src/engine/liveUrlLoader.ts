@@ -15,6 +15,7 @@ export interface LiveUrlLoaderOptions {
   maxAssets?: number;
   maxLinkProbes?: number;
   maxAssetBytes?: number;
+  enableLocalProxy?: boolean;
   enableCorsRelayFallback?: boolean;
 }
 
@@ -29,7 +30,20 @@ const DEFAULT_MAX_ASSETS = 10;
 const DEFAULT_MAX_LINK_PROBES = 12;
 const DEFAULT_MAX_ASSET_BYTES = 500_000;
 const MAX_PRIMARY_TEXT_CHARS = 1_500_000;
-const RELAY_HOST = 'api.allorigins.win';
+const LOCAL_PROXY_ENDPOINT = '/__audit_proxy';
+const DEFAULT_RELAY_HOST = 'api.allorigins.win';
+
+type PublicRelayHost = 'api.allorigins.win' | 'api.codetabs.com' | 'r.jina.ai';
+
+interface LocalProxyResponse {
+  ok: boolean;
+  status: number;
+  finalUrl: string;
+  contentType: string | null;
+  headers: Record<string, string>;
+  body?: string;
+  error?: string;
+}
 
 const INSPECTED_RESPONSE_HEADERS: Array<{ headerKey: string; label: string }> = [
   { headerKey: 'content-security-policy', label: 'Content-Security-Policy' },
@@ -368,16 +382,105 @@ interface RelayFetchPayload {
   finalUrl: string;
   httpStatus: number | null;
   contentType: string | null;
+  relayHost: PublicRelayHost;
+}
+
+export function isInvalidRelayStub(body: string, status: number | null): boolean {
+  const trimmed = body.trim();
+  if (!trimmed) {
+    return true;
+  }
+  if (status !== null && status >= 500) {
+    return true;
+  }
+
+  // Akamai / Edge WAF Access Denied stubs
+  if (
+    /<title>\s*Access Denied\s*<\/title>/i.test(body) &&
+    /You don't have permission to access/i.test(body)
+  ) {
+    return true;
+  }
+
+  // Cloudflare challenge / 521 / 522 error pages
+  if (
+    /Attention Required!\s*\|\s*Cloudflare/i.test(body) ||
+    /\bcf-error-details\b/i.test(body) ||
+    /\bError\s+(?:521|522)\b/i.test(body)
+  ) {
+    return true;
+  }
+
+  // Generic proxy 500 / 502 / 503 / 504 HTML error pages
+  if (
+    /<(?:title|h1)>\s*(?:500 Internal Server Error|502 Bad Gateway|503 Service (?:Temporarily )?Unavailable|504 Gateway Time-?out)\s*<\/(?:title|h1)>/i.test(
+      body,
+    )
+  ) {
+    return true;
+  }
+
+  // Proxy JSON error payloads ({"error": ...})
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.error) {
+        return true;
+      }
+    } catch {
+      // Not valid JSON
+    }
+  }
+
+  return false;
+}
+
+async function fetchViaLocalProxy(
+  fetchFn: typeof fetch,
+  targetUrl: string,
+  timeoutMs: number,
+  upstreamMethod: 'GET' | 'HEAD' = 'GET',
+): Promise<LocalProxyResponse | null> {
+  try {
+    const methodSuffix = upstreamMethod === 'HEAD' ? '&method=HEAD' : '';
+    const endpoint = `${LOCAL_PROXY_ENDPOINT}?url=${encodeURIComponent(targetUrl)}${methodSuffix}`;
+    const res = await fetchWithTimeout(
+      fetchFn,
+      endpoint,
+      {
+        method: 'GET',
+        credentials: 'same-origin',
+      },
+      timeoutMs,
+    );
+    if (!res.ok || res.type === 'opaque') {
+      return null;
+    }
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return null;
+    }
+    const payload = (await res.json()) as LocalProxyResponse;
+    if (!payload || typeof payload !== 'object' || payload.ok !== true) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchViaPublicCorsRelay(
   fetchFn: typeof fetch,
   targetUrl: string,
   timeoutMs: number,
+  options: { allowJinaReader?: boolean } = {},
 ): Promise<RelayFetchPayload | null> {
-  // Attempt 1: AllOrigins raw endpoint
+  const allowJinaReader = options.allowJinaReader ?? true;
+
+  // 1. AllOrigins (MIT open-source): /raw then /get
   try {
-    const rawEndpoint = `https://${RELAY_HOST}/raw?url=${encodeURIComponent(targetUrl)}`;
+    const rawEndpoint = `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`;
     const rawRes = await fetchWithTimeout(
       fetchFn,
       rawEndpoint,
@@ -391,12 +494,13 @@ async function fetchViaPublicCorsRelay(
     );
     if (rawRes.ok && rawRes.type !== 'opaque') {
       const text = await rawRes.text();
-      if (text && text.trim().length > 0) {
+      if (!isInvalidRelayStub(text, rawRes.status)) {
         return {
           body: text,
           finalUrl: targetUrl,
           httpStatus: rawRes.status,
           contentType: rawRes.headers.get('content-type'),
+          relayHost: 'api.allorigins.win',
         };
       }
     }
@@ -404,9 +508,8 @@ async function fetchViaPublicCorsRelay(
     // Fall through to JSON envelope endpoint
   }
 
-  // Attempt 2: AllOrigins JSON envelope endpoint
   try {
-    const getEndpoint = `https://${RELAY_HOST}/get?url=${encodeURIComponent(targetUrl)}`;
+    const getEndpoint = `https://api.allorigins.win/get?url=${encodeURIComponent(targetUrl)}`;
     const getRes = await fetchWithTimeout(
       fetchFn,
       getEndpoint,
@@ -427,25 +530,94 @@ async function fetchViaPublicCorsRelay(
           http_code?: unknown;
         };
       };
-      if (typeof payload?.contents === 'string' && payload.contents.trim().length > 0) {
-        const finalUrl =
-          typeof payload.status?.url === 'string' && payload.status.url.trim()
-            ? payload.status.url
-            : targetUrl;
-        const contentType =
-          typeof payload.status?.content_type === 'string' ? payload.status.content_type : null;
+      if (typeof payload?.contents === 'string') {
         const httpStatus =
           typeof payload.status?.http_code === 'number' ? payload.status.http_code : 200;
+        if (!isInvalidRelayStub(payload.contents, httpStatus)) {
+          const finalUrl =
+            typeof payload.status?.url === 'string' && payload.status.url.trim()
+              ? payload.status.url
+              : targetUrl;
+          const contentType =
+            typeof payload.status?.content_type === 'string' ? payload.status.content_type : null;
+          return {
+            body: payload.contents,
+            finalUrl,
+            httpStatus,
+            contentType,
+            relayHost: 'api.allorigins.win',
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to next relay
+  }
+
+  // 2. CodeTabs CORS Proxy (BSD-3 open-source)
+  try {
+    const codetabsEndpoint = `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(targetUrl)}`;
+    const codetabsRes = await fetchWithTimeout(
+      fetchFn,
+      codetabsEndpoint,
+      {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+      },
+      timeoutMs,
+    );
+    if (codetabsRes.ok && codetabsRes.type !== 'opaque') {
+      const text = await codetabsRes.text();
+      if (!isInvalidRelayStub(text, codetabsRes.status)) {
         return {
-          body: payload.contents,
-          finalUrl,
-          httpStatus,
-          contentType,
+          body: text,
+          finalUrl: targetUrl,
+          httpStatus: codetabsRes.status,
+          contentType: codetabsRes.headers.get('content-type'),
+          relayHost: 'api.codetabs.com',
         };
       }
     }
   } catch {
-    // Relay unavailable
+    // Fall through to Jina Reader
+  }
+
+  // 3. Jina Reader HTML mode (Apache 2.0 open-source, zero API key; primary HTML only)
+  if (allowJinaReader && !/\.(?:[cm]?js|css|json|webmanifest)(?:$|\?)/i.test(targetUrl)) {
+    try {
+      const jinaEndpoint = `https://r.jina.ai/${targetUrl}`;
+      const jinaRes = await fetchWithTimeout(
+        fetchFn,
+        jinaEndpoint,
+        {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
+          redirect: 'follow',
+          headers: {
+            'X-Return-Format': 'html',
+          },
+        },
+        timeoutMs,
+      );
+      if (jinaRes.ok && jinaRes.type !== 'opaque') {
+        const text = await jinaRes.text();
+        const looksLikeHtml = /<(?:!doctype|html|head|body)\b/i.test(text);
+        if (looksLikeHtml && !isInvalidRelayStub(text, jinaRes.status)) {
+          return {
+            body: text,
+            finalUrl: targetUrl,
+            httpStatus: jinaRes.status,
+            contentType: jinaRes.headers.get('content-type') ?? 'text/html; charset=utf-8',
+            relayHost: 'r.jina.ai',
+          };
+        }
+      }
+    } catch {
+      // Relay unavailable or preflight blocked
+    }
   }
 
   return null;
@@ -608,9 +780,11 @@ export function extractLiveSiteContext(
   const strategyText =
     fetchStrategy === 'public-cors-relay'
       ? 'Fetched via zero-API public CORS relay after the site blocked direct browser cross-origin reads.'
-      : fetchStrategy === 'github-raw'
-        ? 'Fetched raw source directly from GitHub.'
-        : 'Fetched directly from the browser.';
+      : fetchStrategy === 'local-proxy'
+        ? 'Fetched via local Node audit proxy with full origin response headers and HTML.'
+        : fetchStrategy === 'github-raw'
+          ? 'Fetched raw source directly from GitHub.'
+          : 'Fetched directly from the browser.';
 
   const stackNote =
     detectedStack.length > 0
@@ -668,6 +842,7 @@ export async function loadFromLiveUrl(
   const maxAssets = options.maxAssets ?? DEFAULT_MAX_ASSETS;
   const maxLinkProbes = options.maxLinkProbes ?? DEFAULT_MAX_LINK_PROBES;
   const maxAssetBytes = options.maxAssetBytes ?? DEFAULT_MAX_ASSET_BYTES;
+  const enableLocalProxy = options.enableLocalProxy ?? true;
   const enableCorsRelayFallback = options.enableCorsRelayFallback ?? true;
 
   // Auto-resolve GitHub /blob/ file URLs directly to CORS-friendly raw.githubusercontent.com
@@ -768,11 +943,55 @@ export async function loadFromLiveUrl(
   }
 
   if (directBlockedOrFailed) {
-    if (enableCorsRelayFallback && !githubRaw) {
-      const relayResult = await fetchViaPublicCorsRelay(fetchFn, normalizedUrl, timeoutMs);
+    if (enableLocalProxy && !githubRaw) {
+      const proxyResult = await fetchViaLocalProxy(fetchFn, normalizedUrl, timeoutMs);
+      if (proxyResult) {
+        const proxyHeaders = new Headers(proxyResult.headers ?? {});
+        const headerResult = inspectResponseHeaders(proxyHeaders);
+        const proxyContentKind = classifyContentType(proxyResult.contentType);
+
+        if (proxyContentKind.kind === 'binary') {
+          return {
+            files: [],
+            sourceLabel,
+            liveAudit: {
+              targetUrl: normalizedUrl,
+              finalUrl: proxyResult.finalUrl || normalizedUrl,
+              corsStatus: 'accessible',
+              corsBlocked: false,
+              fetchStrategy: 'local-proxy',
+              summaryMessage: `Fetched ${proxyResult.finalUrl || normalizedUrl} via local audit proxy (HTTP ${proxyResult.status}), which returned non-HTML binary content (${proxyResult.contentType || 'binary'}); binary payloads were skipped.`,
+              accessibleHeaders: headerResult.accessibleHeaders,
+              corsRestrictedHeaders: headerResult.corsRestrictedHeaders,
+              blockedAssets: [],
+              probedLinks: 0,
+              probedBrokenLinks: 0,
+              corsBlockedLinks: 0,
+              probedBrokenLinkDetails: [],
+            },
+          };
+        }
+
+        const proxyBody = proxyResult.body ?? '';
+        if (!isInvalidRelayStub(proxyBody, proxyResult.status)) {
+          fetchStrategy = 'local-proxy';
+          primaryText = proxyBody;
+          finalUrlString = proxyResult.finalUrl || normalizedUrl;
+          primaryStatus = proxyResult.status;
+          rawContentType = proxyResult.contentType ?? 'text/html';
+          accessibleHeaders = headerResult.accessibleHeaders;
+          corsRestrictedHeaders = headerResult.corsRestrictedHeaders;
+        }
+      }
+    }
+
+    if (fetchStrategy !== 'local-proxy' && enableCorsRelayFallback && !githubRaw) {
+      const relayResult = await fetchViaPublicCorsRelay(fetchFn, normalizedUrl, timeoutMs, {
+        allowJinaReader: true,
+      });
       if (relayResult) {
         fetchStrategy = 'public-cors-relay';
-        relayHost = RELAY_HOST;
+        relayHost = relayResult.relayHost;
         primaryText = relayResult.body;
         finalUrlString = relayResult.finalUrl || normalizedUrl;
         primaryStatus = relayResult.httpStatus;
@@ -782,7 +1001,7 @@ export async function loadFromLiveUrl(
       }
     }
 
-    if (fetchStrategy !== 'public-cors-relay') {
+    if (fetchStrategy !== 'local-proxy' && fetchStrategy !== 'public-cors-relay') {
       const probe = await runNoCorsProbe(fetchFn, normalizedUrl, timeoutMs);
       if (probe.reachable && probe.opaque) {
         return {
@@ -962,75 +1181,108 @@ export async function loadFromLiveUrl(
       const assetHref = asset.resolvedUrl.toString();
       let assetFetched = false;
 
-      try {
-        const assetRes = await fetchWithTimeout(
+      if (fetchStrategy === 'local-proxy') {
+        const proxyAsset = await fetchViaLocalProxy(
           fetchFn,
           assetHref,
-          {
-            method: 'GET',
-            mode: 'cors',
-            credentials: 'omit',
-            redirect: 'follow',
-          },
           Math.min(timeoutMs, 5000),
         );
-        if (assetRes.type !== 'opaque' && assetRes.ok) {
-          const assetKind = classifyContentType(assetRes.headers.get('content-type'));
+        if (proxyAsset && proxyAsset.status >= 200 && proxyAsset.status < 300) {
+          const assetKind = classifyContentType(proxyAsset.contentType);
           if (assetKind.kind !== 'binary') {
-            const lenHeader = assetRes.headers.get('content-length');
-            if (!lenHeader || Number(lenHeader) <= maxAssetBytes) {
-              const body = await assetRes.text();
-              if (body.length <= maxAssetBytes && !body.includes('\u0000')) {
-                const language: ScannedFile['language'] =
-                  asset.kind === 'script'
-                    ? 'js'
-                    : asset.kind === 'stylesheet'
-                      ? 'css'
-                      : 'json';
-                const assetPath = deriveAssetFilePath(
-                  asset.resolvedUrl,
-                  finalParsedUrl.origin,
-                  asset.kind,
-                  usedPaths,
-                );
-                files.push({ path: assetPath, content: body, language });
-                assetFetched = true;
-              }
+            const body = proxyAsset.body ?? '';
+            if (body.length <= maxAssetBytes && !body.includes('\u0000')) {
+              const language: ScannedFile['language'] =
+                asset.kind === 'script'
+                  ? 'js'
+                  : asset.kind === 'stylesheet'
+                    ? 'css'
+                    : 'json';
+              const assetPath = deriveAssetFilePath(
+                asset.resolvedUrl,
+                finalParsedUrl.origin,
+                asset.kind,
+                usedPaths,
+              );
+              files.push({ path: assetPath, content: body, language });
+              assetFetched = true;
             }
           } else {
             assetFetched = true;
           }
         }
-      } catch {
-        // Direct asset fetch failed (CORS)
-      }
-
-      if (
-        !assetFetched &&
-        fetchStrategy === 'public-cors-relay' &&
-        asset.kind === 'script' &&
-        asset.resolvedUrl.origin === finalParsedUrl.origin &&
-        relayAssetFetches < 4
-      ) {
-        relayAssetFetches++;
-        const relayAsset = await fetchViaPublicCorsRelay(
-          fetchFn,
-          assetHref,
-          Math.min(timeoutMs, 5000),
-        );
-        if (
-          relayAsset &&
-          relayAsset.body.length <= maxAssetBytes &&
-          !relayAsset.body.includes('\u0000')
-        ) {
-          const assetPath = deriveAssetFilePath(
-            asset.resolvedUrl,
-            finalParsedUrl.origin,
-            asset.kind,
-            usedPaths,
+      } else {
+        try {
+          const assetRes = await fetchWithTimeout(
+            fetchFn,
+            assetHref,
+            {
+              method: 'GET',
+              mode: 'cors',
+              credentials: 'omit',
+              redirect: 'follow',
+            },
+            Math.min(timeoutMs, 5000),
           );
-          files.push({ path: assetPath, content: relayAsset.body, language: 'js' });
-          assetFetched = true;
+          if (assetRes.type !== 'opaque' && assetRes.ok) {
+            const assetKind = classifyContentType(assetRes.headers.get('content-type'));
+            if (assetKind.kind !== 'binary') {
+              const lenHeader = assetRes.headers.get('content-length');
+              if (!lenHeader || Number(lenHeader) <= maxAssetBytes) {
+                const body = await assetRes.text();
+                if (body.length <= maxAssetBytes && !body.includes('\u0000')) {
+                  const language: ScannedFile['language'] =
+                    asset.kind === 'script'
+                      ? 'js'
+                      : asset.kind === 'stylesheet'
+                        ? 'css'
+                        : 'json';
+                  const assetPath = deriveAssetFilePath(
+                    asset.resolvedUrl,
+                    finalParsedUrl.origin,
+                    asset.kind,
+                    usedPaths,
+                  );
+                  files.push({ path: assetPath, content: body, language });
+                  assetFetched = true;
+                }
+              }
+            } else {
+              assetFetched = true;
+            }
+          }
+        } catch {
+          // Direct asset fetch failed (CORS)
+        }
+
+        if (
+          !assetFetched &&
+          fetchStrategy === 'public-cors-relay' &&
+          asset.kind === 'script' &&
+          asset.resolvedUrl.origin === finalParsedUrl.origin &&
+          relayAssetFetches < 4
+        ) {
+          relayAssetFetches++;
+          const relayAsset = await fetchViaPublicCorsRelay(
+            fetchFn,
+            assetHref,
+            Math.min(timeoutMs, 5000),
+            { allowJinaReader: false },
+          );
+          if (
+            relayAsset &&
+            relayAsset.body.length <= maxAssetBytes &&
+            !relayAsset.body.includes('\u0000')
+          ) {
+            const assetPath = deriveAssetFilePath(
+              asset.resolvedUrl,
+              finalParsedUrl.origin,
+              asset.kind,
+              usedPaths,
+            );
+            files.push({ path: assetPath, content: relayAsset.body, language: 'js' });
+            assetFetched = true;
+          }
         }
       }
 
@@ -1039,8 +1291,8 @@ export async function loadFromLiveUrl(
       }
     }
 
-    // Probe same-origin <a href> links directly only when the origin itself allowed direct CORS
-    if (fetchStrategy === 'direct') {
+    // Probe same-origin <a href> links directly or via local audit proxy
+    if (fetchStrategy === 'direct' || fetchStrategy === 'local-proxy') {
       const htmlLinks = extractHtmlLinks(htmlContent);
       const seenProbeUrls = new Set<string>();
       const probeTargets: Array<{
@@ -1093,50 +1345,79 @@ export async function loadFromLiveUrl(
 
       for (const target of probeTargets) {
         probedLinks++;
-        try {
-          let probeRes = await fetchWithTimeout(
+        if (fetchStrategy === 'local-proxy') {
+          let probePayload = await fetchViaLocalProxy(
             fetchFn,
             target.resolvedUrl,
-            {
-              method: 'HEAD',
-              mode: 'cors',
-              credentials: 'omit',
-              redirect: 'follow',
-            },
-            timeoutMs,
+            Math.min(timeoutMs, 5000),
+            'HEAD',
           );
-
-          if (probeRes.status === 405) {
-            probeRes = await fetchWithTimeout(
+          if (probePayload && probePayload.status === 405) {
+            probePayload = await fetchViaLocalProxy(
+              fetchFn,
+              target.resolvedUrl,
+              Math.min(timeoutMs, 5000),
+              'GET',
+            );
+          }
+          if (!probePayload) {
+            corsBlockedLinks++;
+          } else if (probePayload.status >= 400) {
+            probedBrokenLinks++;
+            probedBrokenLinkDetails.push({
+              url: target.resolvedUrl,
+              status: probePayload.status,
+              filePath: primaryFilePath,
+              line: target.line,
+              snippet: target.snippet,
+            });
+          }
+        } else {
+          try {
+            let probeRes = await fetchWithTimeout(
               fetchFn,
               target.resolvedUrl,
               {
-                method: 'GET',
+                method: 'HEAD',
                 mode: 'cors',
                 credentials: 'omit',
                 redirect: 'follow',
               },
               timeoutMs,
             );
-          }
 
-          if (probeRes.type === 'opaque') {
+            if (probeRes.status === 405) {
+              probeRes = await fetchWithTimeout(
+                fetchFn,
+                target.resolvedUrl,
+                {
+                  method: 'GET',
+                  mode: 'cors',
+                  credentials: 'omit',
+                  redirect: 'follow',
+                },
+                timeoutMs,
+              );
+            }
+
+            if (probeRes.type === 'opaque') {
+              corsBlockedLinks++;
+              continue;
+            }
+
+            if (probeRes.status >= 400) {
+              probedBrokenLinks++;
+              probedBrokenLinkDetails.push({
+                url: target.resolvedUrl,
+                status: probeRes.status,
+                filePath: primaryFilePath,
+                line: target.line,
+                snippet: target.snippet,
+              });
+            }
+          } catch {
             corsBlockedLinks++;
-            continue;
           }
-
-          if (probeRes.status >= 400) {
-            probedBrokenLinks++;
-            probedBrokenLinkDetails.push({
-              url: target.resolvedUrl,
-              status: probeRes.status,
-              filePath: primaryFilePath,
-              line: target.line,
-              snippet: target.snippet,
-            });
-          }
-        } catch {
-          corsBlockedLinks++;
         }
       }
     }
@@ -1147,15 +1428,21 @@ export async function loadFromLiveUrl(
 
   const summaryParts: string[] = [
     fetchStrategy === 'public-cors-relay'
-      ? `Inspected ${finalUrlString} via public CORS relay (${RELAY_HOST}, ${files.length} file${files.length === 1 ? '' : 's'}).`
-      : fetchStrategy === 'github-raw'
-        ? `Inspected raw GitHub file ${primaryFilePath} (${files.length} file).`
-        : `Inspected ${finalUrlString} (HTTP ${primaryStatus ?? 200}, ${files.length} accessible file${files.length === 1 ? '' : 's'}).`,
+      ? `Inspected ${finalUrlString} via public CORS relay (${relayHost ?? DEFAULT_RELAY_HOST}, ${files.length} file${files.length === 1 ? '' : 's'}).`
+      : fetchStrategy === 'local-proxy'
+        ? `Inspected ${finalUrlString} via local audit proxy (HTTP ${primaryStatus ?? 200}, ${files.length} accessible file${files.length === 1 ? '' : 's'}).`
+        : fetchStrategy === 'github-raw'
+          ? `Inspected raw GitHub file ${primaryFilePath} (${files.length} file).`
+          : `Inspected ${finalUrlString} (HTTP ${primaryStatus ?? 200}, ${files.length} accessible file${files.length === 1 ? '' : 's'}).`,
   ];
 
   if (fetchStrategy === 'public-cors-relay') {
     summaryParts.push(
       'Direct browser Fetch was blocked by origin CORS, so HTML and same-origin scripts were retrieved via the public relay; origin-only response headers remain unexposed.',
+    );
+  } else if (fetchStrategy === 'local-proxy') {
+    summaryParts.push(
+      'Direct browser Fetch was blocked by origin CORS, so the local Node audit proxy retrieved full HTML, linked assets, and origin HTTP security headers.',
     );
   } else if (hasPartialCors) {
     summaryParts.push(

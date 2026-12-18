@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { AuthorWatermark } from '../src/components/AuthorWatermark';
+import { InputSourcePanel } from '../src/components/InputSourcePanel';
 import { MoodReactionBadge } from '../src/components/MoodReactionBadge';
 import { SafetyProgressBar } from '../src/components/SafetyProgressBar';
 import { SECURE_DEMO_FILES, VULNERABLE_DEMO_FILES } from '../src/components/SamplePresets';
@@ -195,13 +196,79 @@ describe('2. Plain-Language Newbie Explanations (plainExplanations.ts)', () => {
     // remaining core rules
     { ruleId: 'missing-rate-limit', title: 'Missing Rate Limit on /login', expectedSubstring: 'speed limit' },
     { ruleId: 'auth-session-security', title: 'JWT Verification Disabled', expectedSubstring: 'Login tokens' },
+    {
+      ruleId: 'auth-session-security',
+      title: 'Sensitive credential or auth token stored in browser localStorage/sessionStorage',
+      expectedSubstring: 'browser storage',
+    },
     // enterprise-breach-controls sub-cases + default
+    {
+      ruleId: 'enterprise-breach-controls',
+      title: 'String-based setTimeout/setInterval enables arbitrary code execution',
+      expectedSubstring: 'timers',
+    },
     { ruleId: 'enterprise-breach-controls', title: 'Dynamic Code Execution via eval()', expectedSubstring: 'raw text as code' },
     { ruleId: 'enterprise-breach-controls', title: 'Error Stack Trace Disclosure', expectedSubstring: 'crash messages' },
     { ruleId: 'enterprise-breach-controls', title: 'State-Changing HTTP GET Endpoint', expectedSubstring: 'simple link' },
     { ruleId: 'enterprise-breach-controls', title: 'Prototype Pollution via Dynamic Property Merge', expectedSubstring: 'object keys' },
     { ruleId: 'enterprise-breach-controls', title: 'Silent Empty Catch Block Swallows Auth Error', expectedSubstring: 'silently ignored' },
     { ruleId: 'enterprise-breach-controls', title: 'Dangerous Server Construct', expectedSubstring: 'Dangerous functions' },
+    // R4 new rules: gdpr-tracking-consent, client-supply-chain-hygiene, eu-hardening-accessibility
+    {
+      ruleId: 'gdpr-tracking-consent',
+      title: 'EDPB dark pattern: pre-checked non-essential consent checkbox',
+      expectedSubstring: 'cookie popup',
+    },
+    {
+      ruleId: 'gdpr-tracking-consent',
+      title: 'Unguarded document.cookie write without consent',
+      expectedSubstring: 'browser cookies',
+    },
+    {
+      ruleId: 'gdpr-tracking-consent',
+      title: 'Unconsented third-party font or CDN stylesheet loaded before GDPR consent',
+      expectedSubstring: 'outside servers',
+    },
+    {
+      ruleId: 'gdpr-tracking-consent',
+      title: 'Unconditional pre-consent third-party tracker loaded before user consent',
+      expectedSubstring: 'ad trackers',
+    },
+    {
+      ruleId: 'client-supply-chain-hygiene',
+      title: 'Tailwind Play CDN (cdn.tailwindcss.com) used as production runtime script',
+      expectedSubstring: 'live styling script',
+    },
+    {
+      ruleId: 'client-supply-chain-hygiene',
+      title: 'Inline HTML event handler (onclick=) blocks strict Content-Security-Policy',
+      expectedSubstring: 'HTML tags',
+    },
+    {
+      ruleId: 'client-supply-chain-hygiene',
+      title: 'External <script> missing Subresource Integrity (integrity) or crossorigin attribute',
+      expectedSubstring: 'safety fingerprint',
+    },
+    {
+      ruleId: 'eu-hardening-accessibility',
+      title: 'Missing <meta name="referrer"> policy weakens referrer privacy',
+      expectedSubstring: 'outside link',
+    },
+    {
+      ruleId: 'eu-hardening-accessibility',
+      title: 'Version/stack fingerprint disclosed via <meta name="generator">',
+      expectedSubstring: 'software version',
+    },
+    {
+      ruleId: 'eu-hardening-accessibility',
+      title: 'Image element (<img>) missing alt attribute (EAA / WCAG 2.1 SC 1.1.1)',
+      expectedSubstring: 'screen readers',
+    },
+    {
+      ruleId: 'eu-hardening-accessibility',
+      title: 'Form <input> missing associated <label>, aria-label, or aria-labelledby',
+      expectedSubstring: 'readable label',
+    },
     // LINK-001..005
     { ruleId: 'LINK-001', title: 'Broken Internal Link', expectedSubstring: 'broken dead end' },
     { ruleId: 'LINK-002', title: 'Insecure HTTP Script/Form', expectedSubstring: 'public Wi-Fi' },
@@ -218,7 +285,8 @@ describe('2. Plain-Language Newbie Explanations (plainExplanations.ts)', () => {
     { ruleId: 'CUSTOM-UNKNOWN-999', title: 'Some Edge Rule', expectedSubstring: 'security gap' },
   ];
 
-  it('covers all 11 rule IDs in ALL_RULES', () => {
+  it('covers all 14 rule IDs in ALL_RULES', () => {
+    expect(ALL_RULES).toHaveLength(14);
     for (const rule of ALL_RULES) {
       const text = getPlainExplanation({
         ruleId: rule.id,
@@ -227,7 +295,8 @@ describe('2. Plain-Language Newbie Explanations (plainExplanations.ts)', () => {
         unitName: rule.unitName,
       });
       expect(text.trim().length).toBeGreaterThan(20);
-      expect(text).not.toMatch(/\b(ASVS|CWE-\d+|OWASP)\b/);
+      expect(text.trim().length).toBeLessThan(200);
+      expect(text).not.toMatch(/\b(ASVS|CWE-\d+|OWASP|RBAC|SSRF|IDOR)\b/);
     }
   });
 
@@ -689,6 +758,129 @@ describe('5. UI Component Rendering & Integration', () => {
     expect(container.textContent).toContain('Google Tag Manager');
     expect(container.textContent).toContain('www.googletagmanager.com');
     expect(container.textContent).toContain('Lidl.de runs over HTTPS');
+    expect(container.textContent).toContain('Public CORS Relay (api.allorigins.win)');
+    unmount();
+
+    const localProxyReport = makeReport({
+      liveAudit: {
+        ...reportWithContext.liveAudit!,
+        fetchStrategy: 'local-proxy',
+        relayHost: undefined,
+      },
+    });
+    const localMount = mountComponent(
+      React.createElement(SiteContextCard, { report: localProxyReport }),
+    );
+    expect(localMount.container.textContent).toContain('Local Audit Proxy (Full Headers & HTML)');
+    localMount.unmount();
+
+    const jinaReport = makeReport({
+      liveAudit: {
+        ...reportWithContext.liveAudit!,
+        fetchStrategy: 'public-cors-relay',
+        relayHost: 'r.jina.ai',
+      },
+    });
+    const jinaMount = mountComponent(
+      React.createElement(SiteContextCard, { report: jinaReport }),
+    );
+    expect(jinaMount.container.textContent).toContain('Public CORS Relay (r.jina.ai)');
+    jinaMount.unmount();
+  });
+
+  it('InputSourcePanel enables Auto-Recognize Script by default, detects mixed HTML+JS/CSS, honors manual select override, and re-detects on toggle', () => {
+    const onAuditPasted = vi.fn();
+    const { container, unmount } = mountComponent(
+      React.createElement(InputSourcePanel, {
+        isScanning: false,
+        errorMessage: null,
+        onAuditZip: async () => {},
+        onAuditFolder: async () => {},
+        onAuditPasted,
+        onAuditGitHub: async () => {},
+        onAuditLiveUrl: async () => {},
+      }),
+    );
+
+    const tabs = Array.from(container.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
+    const pasteTab = tabs.find((t) => t.textContent?.includes('Paste Code'));
+    expect(pasteTab).toBeDefined();
+    act(() => {
+      pasteTab!.click();
+    });
+
+    const switchBtn = container.querySelector('[role="switch"]') as HTMLButtonElement | null;
+    expect(switchBtn).not.toBeNull();
+    expect(switchBtn?.getAttribute('aria-checked')).toBe('true');
+
+    const selectEl = container.querySelector('select.field-select') as HTMLSelectElement;
+    expect(Array.from(selectEl.options).some((o) => o.value === 'css')).toBe(true);
+
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    const setTextareaValue = (val: string) => {
+      const nativeSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value',
+      )?.set;
+      act(() => {
+        nativeSetter?.call(textarea, val);
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        textarea.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    const mixedHtml =
+      '<!doctype html><html><head><style>body{margin:0;}</style></head><body><script>eval("1")</script></body></html>';
+    setTextareaValue(mixedHtml);
+
+    const badge = container.querySelector('[data-testid="auto-detect-badge"]');
+    expect(badge?.textContent).toContain('HTML + Embedded JS/CSS (.html)');
+    expect(selectEl.value).toBe('html');
+
+    const runBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Run Security Audit'),
+    ) as HTMLButtonElement;
+    act(() => {
+      runBtn.click();
+    });
+    expect(onAuditPasted).toHaveBeenLastCalledWith(mixedHtml, 'index.html', 'html');
+
+    // Manual <select> change disables auto-recognize and respects manual selection
+    act(() => {
+      selectEl.value = 'css';
+      selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(switchBtn?.getAttribute('aria-checked')).toBe('false');
+    expect(container.querySelector('[data-testid="auto-detect-badge"]')).toBeNull();
+
+    setTextareaValue('SELECT id FROM users;');
+    expect(selectEl.value).toBe('css');
+    act(() => {
+      runBtn.click();
+    });
+    expect(onAuditPasted).toHaveBeenLastCalledWith('SELECT id FROM users;', 'styles.css', 'css');
+
+    // Toggling Auto-Recognize back on immediately re-runs detection on current textarea contents
+    act(() => {
+      switchBtn!.click();
+    });
+    expect(switchBtn?.getAttribute('aria-checked')).toBe('true');
+    expect(selectEl.value).toBe('sql');
+    expect(container.querySelector('[data-testid="auto-detect-badge"]')?.textContent).toContain(
+      'SQL (.sql)',
+    );
+
+    // Toggling Auto-Recognize directly from ON -> OFF preserves effectiveLanguage & synced filename
+    act(() => {
+      switchBtn!.click();
+    });
+    expect(switchBtn?.getAttribute('aria-checked')).toBe('false');
+    expect(selectEl.value).toBe('sql');
+    act(() => {
+      runBtn.click();
+    });
+    expect(onAuditPasted).toHaveBeenLastCalledWith('SELECT id FROM users;', 'schema.sql', 'sql');
+
     unmount();
   });
 

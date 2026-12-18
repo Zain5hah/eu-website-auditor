@@ -79,9 +79,13 @@ export function App(): React.ReactElement {
     setErrorMessage(null);
   };
 
-  const handleAuditPasted = (code: string, filename: string) => {
+  const handleAuditPasted = (
+    code: string,
+    filename: string,
+    language?: ScannedFile['language'],
+  ) => {
     setErrorMessage(null);
-    const files = loadPastedCode(code, filename);
+    const files = loadPastedCode(code, filename, language);
     executeAudit(files, `paste:${filename}`);
   };
 

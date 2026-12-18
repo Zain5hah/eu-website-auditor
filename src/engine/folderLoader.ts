@@ -204,13 +204,14 @@ export async function loadFromFileList(fileList: FileList | File[]): Promise<Sca
 export function loadFromPastedCode(
   code: string,
   filename = 'pasted-snippet.ts',
+  languageOverride?: ScannedFile['language'],
 ): ScannedFile[] {
   const normalized = normalizePath(filename) || 'pasted-snippet.ts';
   return [
     {
       path: normalized,
       content: code,
-      language: detectLanguage(normalized),
+      language: languageOverride ?? detectLanguage(normalized),
     },
   ];
 }

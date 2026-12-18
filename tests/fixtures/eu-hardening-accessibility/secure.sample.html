@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>Hardened &amp; EAA-Accessible Portal</title>
+  </head>
+  <body>
+    <main>
+      <img src="https://static.example.eu/product.png" alt="EU compliance overview chart" />
+      <img src="https://static.example.eu/divider.png" alt="" />
+      <img src="https://static.example.eu/decor.png" aria-hidden="true" />
+      <form method="POST" action="https://api.example.eu/subscribe">
+        <label for="subscriber-email">Email address</label>
+        <input id="subscriber-email" type="email" name="email" />
+        <label>Company name <input type="text" name="company" /></label>
+        <input type="search" name="query" aria-label="Search documentation" />
+        <input type="hidden" name="flow" value="newsletter" />
+        <input type="submit" value="Subscribe" />
+      </form>
+    </main>
+  </body>
+</html>

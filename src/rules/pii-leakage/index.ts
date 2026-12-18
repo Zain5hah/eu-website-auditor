@@ -3,6 +3,7 @@ import {
   createFinding,
   getLineAndColumn,
   isCodeFile,
+  maskHtmlToInlineScriptsPreserveLines,
   scanPatterns,
   stripCommentsPreserveLines,
   stripHtmlCommentsPreserveLines,
@@ -65,16 +66,16 @@ await fetch('/api/customers/lookup', {
   },
   {
     regex:
-      /(?:localStorage|sessionStorage)\.setItem\s*\(\s*(?:['"`][^'"`]*\b(?:email|ssn|iban|phone|phoneNumber|address|password|passwd|creditCard|cardNumber|taxId)\b[^'"`]*['"`]\s*,|[^,)\n]+,\s*[^;\n]*\b(?:email|ssn|iban|phone|phoneNumber|address|street|password|passwd|creditCard|cardNumber|taxId)\b[^;\n]*)\)/gi,
-    title: 'Unencrypted PII or credentials stored in browser localStorage/sessionStorage',
+      /(?:localStorage|sessionStorage)\.setItem\s*\(\s*(?:['"`][^'"`\n]*(?:email|ssn|iban|phone(?:[_-]?number)?|address|street|credit[_-]?card|card[_-]?number|tax[_-]?id)[^'"`\n]*['"`]\s*,|[^,)\n]+,\s*[^;\n]*\b(?:email|ssn|iban|phone|phoneNumber|address|street|creditCard|cardNumber|taxId)\b)/gi,
+    title: 'Unencrypted PII stored in browser localStorage/sessionStorage',
     severity: 'HIGH',
     owaspAsvs: 'V8.2 Client-side Data Protection',
     exploitScenario:
-      'Data saved in localStorage or sessionStorage is readable by any third-party script or XSS payload on the origin, exposing EU personal data or credentials.',
+      'Data saved in localStorage or sessionStorage is readable by any third-party script or XSS payload on the origin, exposing EU personal data.',
     fixCode: `// Keep PII in HttpOnly server-managed sessions and store only non-sensitive UI preferences
 sessionStorage.setItem('uiLocale', 'de-DE');`,
     remediationSummary:
-      'Never store PII (email, SSN, IBAN, phone, address, password, creditCard) in localStorage or sessionStorage.',
+      'Never store PII (email, SSN, IBAN, phone, address, creditCard) in localStorage or sessionStorage.',
   },
 ];
 
@@ -149,8 +150,10 @@ export const piiLeakageRule: AuditRule = {
   scan(file: ScannedFile): AuditFinding[] {
     if (file.language === 'html') {
       const cleanedHtml = stripHtmlCommentsPreserveLines(file.content);
-      const findings: AuditFinding[] = [];
-      scanGetFormsWithPii(file, cleanedHtml, findings, new Set());
+      const inlineScriptCode = maskHtmlToInlineScriptsPreserveLines(file.content);
+      const findings = scanPatterns(file, inlineScriptCode, CODE_PATTERNS, RULE_META);
+      const seenKeys = new Set<string>(findings.map((f) => `${f.title}:${f.line}`));
+      scanGetFormsWithPii(file, cleanedHtml, findings, seenKeys);
       return findings;
     }
 

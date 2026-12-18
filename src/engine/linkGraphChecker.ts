@@ -6,8 +6,9 @@ import type {
   ScannedFile,
 } from '../types/audit';
 import {
+  maskHtmlToInlineScriptsPreserveLines,
+  stripCommentsInsideHtmlScriptsPreserveLines,
   stripCommentsPreserveLines,
-  stripHtmlCommentsPreserveLines,
 } from '../rules/shared';
 import { findRegexMatches, getLineAndColumn, getSnippet } from './astParser';
 import { normalizePath } from './folderLoader';
@@ -23,10 +24,11 @@ const IGNORED_HTTP_HOSTS = [
   'http://127.0.0.1',
   'http://0.0.0.0',
   'http://[::1]',
-  'http://www.w3.org/',
-  'http://schema.org/',
-  'http://xmlns.com/',
-  'http://purl.org/',
+  'http://www.w3.org',
+  'http://w3.org',
+  'http://schema.org',
+  'http://xmlns.com',
+  'http://purl.org',
 ];
 
 const ROUTE_FILE_CANDIDATES = (cleanTarget: string): string[] => {
@@ -72,7 +74,12 @@ function resolveRelativePath(fromFile: string, target: string): string {
 
 function isIgnoredHttpUrl(url: string): boolean {
   const lower = url.toLowerCase();
-  return IGNORED_HTTP_HOSTS.some((prefix) => lower.startsWith(prefix));
+  return IGNORED_HTTP_HOSTS.some(
+    (prefix) =>
+      lower === prefix ||
+      lower.startsWith(`${prefix}/`) ||
+      lower.startsWith(`${prefix}:`),
+  );
 }
 
 function stripQueryAndHash(target: string): string {
@@ -145,7 +152,7 @@ function stripCssCommentsPreserveLines(content: string): string {
 
 function stripCommentsForLinkCheck(file: ScannedFile): string {
   if (file.language === 'html') {
-    return stripHtmlCommentsPreserveLines(file.content);
+    return stripCommentsInsideHtmlScriptsPreserveLines(file.content);
   }
   if (file.language === 'css') {
     return stripCssCommentsPreserveLines(file.content);
@@ -266,8 +273,10 @@ export function checkLinkGraph(
       }
     }
 
-    // 2. Check mixed-content & insecure http:// scripts/forms/iframes/links
-    const httpRegex = /((?:src|href|action)\s*=\s*['"]|fetch\s*\(\s*['"]|url\s*\(\s*['"]?)(http:\/\/[^\s'"`)]+)/gi;
+    // 2. Check mixed-content & insecure http:// scripts/forms/iframes/links/fetch/axios/xhr
+    const seenHttpEndpoints = new Set<string>();
+    const httpRegex =
+      /((?:src|href|action)\s*=\s*['"]|(?:fetch|axios(?:\.(?:get|post|put|patch|delete|request))?|\.\s*open)\s*\(\s*(?:['"`](?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"`]\s*,\s*)?['"`]|url\s*\(\s*['"]?)(http:\/\/[^\s'"`)]+)/gi;
     for (const m of findRegexMatches(content, httpRegex)) {
       const prefix = (m.groups[0] ?? '').toLowerCase();
       const url = m.groups[1] ?? '';
@@ -275,14 +284,16 @@ export function checkLinkGraph(
         continue;
       }
 
+      seenHttpEndpoints.add(`${m.line}:${url.toLowerCase()}`);
       totalLinksChecked++;
       mixedContentLinks++;
 
       const lineText = getSnippet(content, m.line, 240);
+      const trimmedPrefix = prefix.trim();
       const isActiveContent =
         /<(?:script|iframe|form|embed|object)\b/i.test(lineText) ||
-        prefix.startsWith('action=') ||
-        prefix.startsWith('fetch(');
+        trimmedPrefix.startsWith('action=') ||
+        /^(?:fetch|axios|\.\s*open)\b/i.test(trimmedPrefix);
 
       if (isActiveContent) {
         insecureExternalLinks++;
@@ -304,11 +315,62 @@ export function checkLinkGraph(
         column: m.column,
         snippet: getSnippet(file.content, m.line),
         exploitScenario: isActiveContent
-          ? 'An attacker on the network can intercept and tamper with unencrypted HTTP scripts, frames, or form submissions.'
+          ? 'An attacker on the network can intercept and tamper with unencrypted HTTP scripts, frames, API requests, or form submissions.'
           : 'Loading assets over unencrypted HTTP on an HTTPS site exposes users to passive eavesdropping and active content injection.',
         fixCode: m.match.replace(/http:\/\//i, 'https://'),
         remediationSummary: 'Upgrade the URL to https:// to enforce encrypted transport.',
       });
+    }
+
+    // 2a. Check cleartext http:// API endpoint literals in JS/TS and inline <script> blocks
+    const jsEndpointContent = ['ts', 'tsx', 'js', 'jsx'].includes(file.language)
+      ? content
+      : file.language === 'html'
+        ? maskHtmlToInlineScriptsPreserveLines(file.content)
+        : '';
+
+    if (jsEndpointContent) {
+      const jsHttpLiteralRegex =
+        /(['"`])(http:\/\/[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:\/[^\s'"`]*)?)\1/gi;
+      for (const m of findRegexMatches(jsEndpointContent, jsHttpLiteralRegex)) {
+        const url = m.groups[1] ?? '';
+        if (!url || isIgnoredHttpUrl(url)) {
+          continue;
+        }
+        const before = jsEndpointContent.slice(Math.max(0, m.index - 24), m.index);
+        if (/\b(?:src|href|action|to)\s*=\s*$/i.test(before)) {
+          continue;
+        }
+        const dedupeKey = `${m.line}:${url.toLowerCase()}`;
+        if (seenHttpEndpoints.has(dedupeKey)) {
+          continue;
+        }
+        seenHttpEndpoints.add(dedupeKey);
+
+        totalLinksChecked++;
+        mixedContentLinks++;
+        insecureExternalLinks++;
+
+        findings.push({
+          id: nextId('mixed-content-js-api'),
+          ruleId: 'LINK-002',
+          unitName: 'Link Graph Checker',
+          title: 'Insecure HTTP API endpoint or active request in JavaScript (MITM risk)',
+          severity: 'HIGH',
+          owaspAsvs: 'V9.1.1',
+          euStandard: 'GDPR Art. 25/32',
+          category: 'link-graph',
+          filePath: file.path,
+          line: m.line,
+          column: m.column,
+          snippet: getSnippet(file.content, m.line),
+          exploitScenario:
+            'Calling or configuring an unencrypted http:// API endpoint in JavaScript exposes tokens, user data, and responses to interception and active MITM tampering.',
+          fixCode: m.match.replace(/http:\/\//i, 'https://'),
+          remediationSummary:
+            'Upgrade all JavaScript API endpoints and fetch/XHR/axios URLs to https://.',
+        });
+      }
     }
 
     // 2b. Check javascript: XSS URIs in href/to/src/action attributes

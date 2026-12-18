@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Code2,
   FolderUp,
@@ -10,6 +10,8 @@ import {
   AlertCircle,
   Loader2,
 } from 'lucide-react';
+import { detectScriptLanguage } from '../engine';
+import type { ScannedFile } from '../types/audit';
 
 type InputMode = 'live-url' | 'paste' | 'upload' | 'github';
 
@@ -18,7 +20,7 @@ interface InputSourcePanelProps {
   errorMessage: string | null;
   onAuditZip: (file: File) => Promise<void>;
   onAuditFolder: (files: FileList) => Promise<void>;
-  onAuditPasted: (code: string, filename: string) => void;
+  onAuditPasted: (code: string, filename: string, language?: ScannedFile['language']) => void;
   onAuditGitHub: (url: string) => Promise<void>;
   onAuditLiveUrl: (url: string) => Promise<void>;
 }
@@ -29,10 +31,74 @@ const LANGUAGE_TO_DEFAULT_FILENAME: Record<string, string> = {
   js: 'src/handler.js',
   jsx: 'src/Component.jsx',
   html: 'index.html',
+  css: 'styles.css',
   json: 'package.json',
   env: '.env',
   sql: 'schema.sql',
+  other: 'script.txt',
 };
+
+const KNOWN_DEFAULT_FILENAMES = new Set<string>([
+  ...Object.values(LANGUAGE_TO_DEFAULT_FILENAME),
+  'data.json',
+  'script.php',
+  'script.py',
+  'pasted-snippet.ts',
+]);
+
+function getExtensionForLanguage(
+  language: ScannedFile['language'],
+  suggestedDefaultFilename: string,
+): string {
+  switch (language) {
+    case 'ts':
+      return 'ts';
+    case 'tsx':
+      return 'tsx';
+    case 'js':
+      return 'js';
+    case 'jsx':
+      return 'jsx';
+    case 'html':
+      return 'html';
+    case 'css':
+      return 'css';
+    case 'json':
+      return 'json';
+    case 'env':
+      return 'env';
+    case 'sql':
+      return 'sql';
+    default: {
+      const dotIdx = suggestedDefaultFilename.lastIndexOf('.');
+      return dotIdx >= 0 ? suggestedDefaultFilename.slice(dotIdx + 1) : 'txt';
+    }
+  }
+}
+
+function syncFilenameExtension(
+  currentFilename: string,
+  targetLanguage: ScannedFile['language'],
+  suggestedDefaultFilename: string,
+): string {
+  const trimmed = currentFilename.trim();
+  if (!trimmed || KNOWN_DEFAULT_FILENAMES.has(trimmed)) {
+    return suggestedDefaultFilename;
+  }
+
+  const slashIdx = trimmed.lastIndexOf('/');
+  const dir = slashIdx >= 0 ? trimmed.slice(0, slashIdx + 1) : '';
+  const base = slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+
+  if (targetLanguage === 'env' && (base === '.env' || base.startsWith('.env.'))) {
+    return trimmed;
+  }
+
+  const nextExt = getExtensionForLanguage(targetLanguage, suggestedDefaultFilename);
+  const dotIdx = base.lastIndexOf('.');
+  const stem = dotIdx > 0 ? base.slice(0, dotIdx) : dotIdx === 0 ? 'snippet' : base;
+  return `${dir}${stem}.${nextExt}`;
+}
 
 const DEFAULT_PASTE_SNIPPET = `// Paste any TypeScript, JavaScript, HTML, .env, or package.json snippet
 app.post('/api/checkout', async (req, res) => {
@@ -51,9 +117,13 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   onAuditGitHub,
   onAuditLiveUrl,
 }) => {
+  const initialDetection = detectScriptLanguage(DEFAULT_PASTE_SNIPPET);
   const [mode, setMode] = useState<InputMode>('live-url');
-  const [language, setLanguage] = useState('ts');
-  const [filename, setFilename] = useState('src/handler.ts');
+  const [autoRecognize, setAutoRecognize] = useState(true);
+  const [languageOverride, setLanguageOverride] = useState<ScannedFile['language']>(
+    initialDetection.primaryLanguage,
+  );
+  const [filename, setFilename] = useState(initialDetection.suggestedFilename);
   const [pastedCode, setPastedCode] = useState(DEFAULT_PASTE_SNIPPET);
   const [githubUrl, setGithubUrl] = useState('');
   const [liveUrl, setLiveUrl] = useState('');
@@ -62,9 +132,48 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   const zipInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
-  const handleLanguageChange = (nextLang: string) => {
-    setLanguage(nextLang);
-    setFilename(LANGUAGE_TO_DEFAULT_FILENAME[nextLang] ?? `snippet.${nextLang}`);
+  const detection = useMemo(
+    () => (autoRecognize ? detectScriptLanguage(pastedCode) : null),
+    [autoRecognize, pastedCode],
+  );
+  const effectiveLanguage: ScannedFile['language'] =
+    autoRecognize && detection ? detection.primaryLanguage : languageOverride;
+
+  const handleLanguageChange = (nextLang: ScannedFile['language']) => {
+    setAutoRecognize(false);
+    setLanguageOverride(nextLang);
+    const defaultName = LANGUAGE_TO_DEFAULT_FILENAME[nextLang] ?? `snippet.${nextLang}`;
+    setFilename((prev) => syncFilenameExtension(prev, nextLang, defaultName));
+  };
+
+  const handleToggleAutoRecognize = () => {
+    const nextAuto = !autoRecognize;
+    setAutoRecognize(nextAuto);
+    if (nextAuto) {
+      const detected = detectScriptLanguage(pastedCode);
+      setLanguageOverride(detected.primaryLanguage);
+      setFilename((prev) =>
+        syncFilenameExtension(prev, detected.primaryLanguage, detected.suggestedFilename),
+      );
+    } else {
+      const preservedLang = effectiveLanguage;
+      setLanguageOverride(preservedLang);
+      const defaultName =
+        detection?.suggestedFilename ??
+        LANGUAGE_TO_DEFAULT_FILENAME[preservedLang] ??
+        `snippet.${preservedLang}`;
+      setFilename((prev) => syncFilenameExtension(prev, preservedLang, defaultName));
+    }
+  };
+
+  const handlePastedCodeChange = (nextCode: string) => {
+    setPastedCode(nextCode);
+    if (autoRecognize) {
+      const detected = detectScriptLanguage(nextCode);
+      setFilename((prev) =>
+        syncFilenameExtension(prev, detected.primaryLanguage, detected.suggestedFilename),
+      );
+    }
   };
 
   const handleZipDrop = async (e: React.DragEvent<HTMLDivElement>) => {
@@ -178,19 +287,46 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
               <select
                 className="field-select"
                 style={{ marginLeft: '0.5rem' }}
-                value={language}
-                onChange={(e) => handleLanguageChange(e.target.value)}
+                value={effectiveLanguage}
+                onChange={(e) =>
+                  handleLanguageChange(e.target.value as ScannedFile['language'])
+                }
               >
                 <option value="ts">TypeScript (.ts)</option>
                 <option value="tsx">React TSX (.tsx)</option>
                 <option value="js">JavaScript (.js)</option>
                 <option value="jsx">React JSX (.jsx)</option>
                 <option value="html">HTML (.html)</option>
+                <option value="css">CSS (.css)</option>
                 <option value="json">package.json (.json)</option>
                 <option value="env">Environment (.env)</option>
                 <option value="sql">SQL (.sql)</option>
+                <option value="other" hidden>
+                  Other (Auto)
+                </option>
               </select>
             </label>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoRecognize}
+              aria-label="Auto-Recognize Script"
+              className={`btn ${autoRecognize ? 'btn-success-outline' : ''}`}
+              style={{ padding: '0.42rem 0.78rem', fontSize: '0.78rem' }}
+              onClick={handleToggleAutoRecognize}
+            >
+              <span>Auto-Recognize Script</span>
+              <span className="mono" style={{ opacity: 0.85 }}>
+                {autoRecognize ? 'ON' : 'OFF'}
+              </span>
+            </button>
+
+            {autoRecognize && detection && (
+              <span className="tag-badge mono" data-testid="auto-detect-badge">
+                Auto: {detection.displayLabel}
+              </span>
+            )}
 
             <label
               style={{
@@ -219,7 +355,13 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
               type="button"
               className="btn btn-primary"
               disabled={isScanning || !pastedCode.trim()}
-              onClick={() => onAuditPasted(pastedCode, filename.trim() || 'snippet.ts')}
+              onClick={() => {
+                const effectiveFilename =
+                  filename.trim() ||
+                  LANGUAGE_TO_DEFAULT_FILENAME[effectiveLanguage] ||
+                  'snippet.ts';
+                onAuditPasted(pastedCode, effectiveFilename, effectiveLanguage);
+              }}
             >
               {isScanning ? <Loader2 size={15} className="spin" /> : <Play size={15} />}
               Run Security Audit
@@ -229,8 +371,8 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
           <textarea
             className="field-textarea"
             value={pastedCode}
-            onChange={(e) => setPastedCode(e.target.value)}
-            placeholder="Paste source code, .env, HTML, or package.json here..."
+            onChange={(e) => handlePastedCodeChange(e.target.value)}
+            placeholder="Paste source code, .env, HTML, CSS, or package.json here..."
             spellCheck={false}
           />
         </div>

@@ -375,6 +375,334 @@ export function stripCommentsPreserveLines(content: string): string {
   return out.join('');
 }
 
+const EXECUTABLE_HTML_SCRIPT_TYPES = new Set([
+  '',
+  'text/javascript',
+  'application/javascript',
+  'module',
+  'application/ecmascript',
+  'text/ecmascript',
+  'application/x-javascript',
+]);
+
+const HTML_SCRIPT_TAG_RE =
+  /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi;
+
+function isExecutableInlineHtmlScript(attrs: string): boolean {
+  if (/(?:^|\s)src\s*=/i.test(attrs)) {
+    return false;
+  }
+  const typeMatch =
+    /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+  if (!typeMatch) {
+    return true;
+  }
+  const typeVal = (typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? '')
+    .trim()
+    .toLowerCase();
+  return EXECUTABLE_HTML_SCRIPT_TYPES.has(typeVal);
+}
+
+/**
+ * Strips HTML comments, masks everything outside executable inline `<script>`
+ * bodies with spaces while preserving `\n` offsets, and strips JS comments
+ * inside those `<script>` bodies so line/column offsets match the original HTML.
+ */
+export function maskHtmlToInlineScriptsPreserveLines(html: string): string {
+  const noHtmlComments = stripHtmlCommentsPreserveLines(html);
+  const chars: string[] = noHtmlComments
+    .split('')
+    .map((ch) => (ch === '\n' ? '\n' : ' '));
+
+  const re = new RegExp(HTML_SCRIPT_TAG_RE.source, HTML_SCRIPT_TAG_RE.flags);
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(noHtmlComments)) !== null) {
+    const attrs = match[1] ?? '';
+    const body = match[2] ?? '';
+    if (!body || !isExecutableInlineHtmlScript(attrs)) {
+      continue;
+    }
+    const bodyStart = match.index + 7 + attrs.length + 1;
+    const strippedBody = stripCommentsPreserveLines(body);
+    for (let k = 0; k < strippedBody.length && bodyStart + k < chars.length; k++) {
+      chars[bodyStart + k] = strippedBody[k];
+    }
+  }
+
+  return chars.join('');
+}
+
+/**
+ * Strips HTML comments across the document and strips JS `//` / `/* ... *\/`
+ * comments ONLY inside executable inline `<script>` bodies while retaining all
+ * HTML tags and attributes intact.
+ */
+export function stripCommentsInsideHtmlScriptsPreserveLines(html: string): string {
+  const noHtmlComments = stripHtmlCommentsPreserveLines(html);
+  const chars = noHtmlComments.split('');
+
+  const re = new RegExp(HTML_SCRIPT_TAG_RE.source, HTML_SCRIPT_TAG_RE.flags);
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(noHtmlComments)) !== null) {
+    const attrs = match[1] ?? '';
+    const body = match[2] ?? '';
+    if (!body || !isExecutableInlineHtmlScript(attrs)) {
+      continue;
+    }
+    const bodyStart = match.index + 7 + attrs.length + 1;
+    const strippedBody = stripCommentsPreserveLines(body);
+    for (let k = 0; k < strippedBody.length && bodyStart + k < chars.length; k++) {
+      chars[bodyStart + k] = strippedBody[k];
+    }
+  }
+
+  return chars.join('');
+}
+
+export interface CspAnalysisIssue {
+  directive: string;
+  token: string;
+  severity: Severity;
+  title: string;
+  exploitScenario: string;
+  fixCode: string;
+  remediationSummary: string;
+}
+
+export function parseCspDirectives(policy: string): Map<string, string[]> {
+  const directives = new Map<string, string[]>();
+  for (const rawPart of policy.split(';')) {
+    const trimmed = rawPart.trim();
+    if (!trimmed) continue;
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const directive = tokens[0].toLowerCase();
+    if (!directives.has(directive)) {
+      directives.set(directive, tokens.slice(1));
+    }
+  }
+  return directives;
+}
+
+function readQuotedString(
+  text: string,
+  startIdx: number,
+): { value: string; nextIdx: number } {
+  const quote = text[startIdx];
+  let i = startIdx + 1;
+  let value = '';
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length) {
+      value += text[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === quote) {
+      return { value, nextIdx: i + 1 };
+    }
+    value += ch;
+    i++;
+  }
+  return { value, nextIdx: i };
+}
+
+export function parseHelmetCspObject(directivesObjText: string): Map<string, string[]> {
+  const directives = new Map<string, string[]>();
+  let text = directivesObjText.trim();
+  if (text.startsWith('{') && text.endsWith('}')) {
+    text = text.slice(1, -1);
+  }
+
+  let i = 0;
+  const len = text.length;
+
+  while (i < len) {
+    while (i < len && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r' || text[i] === ',')) {
+      i++;
+    }
+    if (i >= len) break;
+
+    let rawKey = '';
+    if (text[i] === "'" || text[i] === '"' || text[i] === '`') {
+      const parsed = readQuotedString(text, i);
+      rawKey = parsed.value;
+      i = parsed.nextIdx;
+    } else if (isIdentStart(text[i])) {
+      const start = i;
+      i++;
+      while (i < len && (isIdentPart(text[i]) || text[i] === '-')) i++;
+      rawKey = text.slice(start, i);
+    } else {
+      i++;
+      continue;
+    }
+
+    while (i < len && /\s/.test(text[i])) i++;
+    if (text[i] !== ':') {
+      continue;
+    }
+    i++;
+    while (i < len && /\s/.test(text[i])) i++;
+
+    const directive = rawKey.includes('-')
+      ? rawKey.toLowerCase()
+      : rawKey.replace(/([A-Z])/g, '-$1').toLowerCase();
+    const tokens: string[] = [];
+
+    if (text[i] === '[') {
+      let bracketDepth = 0;
+      while (i < len) {
+        const ch = text[i];
+        if (ch === "'" || ch === '"' || ch === '`') {
+          const parsed = readQuotedString(text, i);
+          if (parsed.value.trim()) {
+            tokens.push(parsed.value.trim());
+          }
+          i = parsed.nextIdx;
+          continue;
+        }
+        if (ch === '[') bracketDepth++;
+        else if (ch === ']') {
+          bracketDepth--;
+          i++;
+          if (bracketDepth <= 0) break;
+          continue;
+        }
+        i++;
+      }
+    } else if (text[i] === "'" || text[i] === '"' || text[i] === '`') {
+      const parsed = readQuotedString(text, i);
+      for (const tok of parsed.value.trim().split(/\s+/)) {
+        if (tok) tokens.push(tok);
+      }
+      i = parsed.nextIdx;
+    } else {
+      let depth = 0;
+      while (i < len) {
+        const ch = text[i];
+        if (ch === "'" || ch === '"' || ch === '`') {
+          i = readQuotedString(text, i).nextIdx;
+          continue;
+        }
+        if (ch === '(' || ch === '{' || ch === '[') depth++;
+        else if (ch === ')' || ch === '}' || ch === ']') {
+          if (depth === 0) break;
+          depth--;
+        } else if (ch === ',' && depth === 0) {
+          break;
+        }
+        i++;
+      }
+    }
+
+    if (directive && !directives.has(directive)) {
+      directives.set(directive, tokens);
+    }
+  }
+
+  return directives;
+}
+
+const CSP_UNSAFE_EVAL_RE = /^['"]?unsafe-eval['"]?$/i;
+const CSP_UNSAFE_INLINE_RE = /^['"]?unsafe-inline['"]?$/i;
+const CSP_NONCE_OR_HASH_RE = /^['"]?(?:nonce-|sha(?:256|384|512)-)/i;
+const CSP_RESTRICTED_SELF_OR_NONE_RE = /^['"]?(?:self|none)['"]?$/i;
+
+export function analyzeCspPolicy(directives: Map<string, string[]>): CspAnalysisIssue[] {
+  const issues: CspAnalysisIssue[] = [];
+
+  const hasUnsafeEval = (tokens: string[]) =>
+    tokens.some((t) => CSP_UNSAFE_EVAL_RE.test(t));
+  const hasUnsafeInline = (tokens: string[]) =>
+    tokens.some((t) => CSP_UNSAFE_INLINE_RE.test(t));
+  const hasNonceOrHash = (tokens: string[]) =>
+    tokens.some((t) => CSP_NONCE_OR_HASH_RE.test(t));
+  const hasWildcard = (tokens: string[]) => tokens.some((t) => t === '*');
+
+  for (const dir of ['script-src', 'script-src-elem', 'script-src-attr', 'default-src']) {
+    const tokens = directives.get(dir);
+    if (tokens && hasUnsafeEval(tokens)) {
+      issues.push({
+        directive: dir,
+        token: "'unsafe-eval'",
+        severity: 'HIGH',
+        title: "Unsafe Content-Security-Policy directive ('unsafe-eval')",
+        exploitScenario:
+          "Permitting 'unsafe-eval' enables eval(), new Function(), and string-based timer execution, undermining CSP script injection defenses.",
+        fixCode: `Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
+        remediationSummary:
+          "Remove 'unsafe-eval' from Content-Security-Policy and avoid dynamic code evaluation.",
+      });
+    }
+  }
+
+  const scriptInlineDirs = directives.has('script-src')
+    ? ['script-src', 'script-src-elem', 'script-src-attr']
+    : ['script-src-elem', 'script-src-attr', 'default-src'];
+
+  for (const dir of scriptInlineDirs) {
+    const tokens = directives.get(dir);
+    if (!tokens || !hasUnsafeInline(tokens)) continue;
+
+    if (hasNonceOrHash(tokens)) {
+      issues.push({
+        directive: dir,
+        token: "'unsafe-inline'",
+        severity: 'LOW',
+        title: "Unsafe Content-Security-Policy directive ('unsafe-inline' fallback alongside nonce/hash)",
+        exploitScenario:
+          "Including 'unsafe-inline' alongside a CSP nonce or hash is ignored by modern browsers, but serves as a fallback in legacy user agents if not removed.",
+        fixCode: `Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-<random>'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
+        remediationSummary:
+          "Remove the legacy 'unsafe-inline' fallback once nonces/hashes are verified across target browsers.",
+      });
+    } else {
+      issues.push({
+        directive: dir,
+        token: "'unsafe-inline'",
+        severity: 'HIGH',
+        title: "Unsafe Content-Security-Policy directive ('unsafe-inline' in script-src/default-src)",
+        exploitScenario:
+          "Permitting 'unsafe-inline' in script-src or default-src neutralizes CSP XSS protections, allowing injected inline scripts or event handlers to execute freely.",
+        fixCode: `Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-<random>'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
+        remediationSummary:
+          "Remove 'unsafe-inline' from script-src/default-src and use nonces or SHA-256 hashes for legitimate inline scripts.",
+      });
+    }
+  }
+
+  const scriptSrc = directives.get('script-src');
+  const defaultSrc = directives.get('default-src');
+  const isScriptRestricted = scriptSrc
+    ? !hasUnsafeInline(scriptSrc) && !hasUnsafeEval(scriptSrc) && !hasWildcard(scriptSrc)
+    : Boolean(
+        defaultSrc &&
+          defaultSrc.length > 0 &&
+          defaultSrc.every((t) => CSP_RESTRICTED_SELF_OR_NONE_RE.test(t)),
+      );
+
+  for (const dir of ['style-src', 'style-src-elem', 'style-src-attr']) {
+    const tokens = directives.get(dir);
+    if (!tokens || !hasUnsafeInline(tokens)) continue;
+
+    issues.push({
+      directive: dir,
+      token: "'unsafe-inline'",
+      severity: isScriptRestricted ? 'LOW' : 'MEDIUM',
+      title: "Unsafe Content-Security-Policy directive ('unsafe-inline' in style-src)",
+      exploitScenario: isScriptRestricted
+        ? "Script execution is restricted, but 'unsafe-inline' in style-src still permits CSS injection if untrusted styles are rendered."
+        : "'unsafe-inline' in style-src permits inline style injection without a tightly restricted script-src policy.",
+      fixCode: `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
+      remediationSummary:
+        "Prefer external stylesheets or style nonces/hashes instead of 'unsafe-inline' in style-src.",
+    });
+  }
+
+  return issues;
+}
+
 /**
  * Replaces HTML comments (<!-- ... -->) with spaces while preserving line numbers.
  */

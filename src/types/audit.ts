@@ -79,7 +79,11 @@ export type LiveCorsStatus =
   | 'cors-blocked'
   | 'network-error';
 
-export type LiveFetchStrategy = 'direct' | 'github-raw' | 'public-cors-relay';
+export type LiveFetchStrategy =
+  | 'direct'
+  | 'github-raw'
+  | 'local-proxy'
+  | 'public-cors-relay';
 
 export interface LiveSiteContext {
   pageTitle: string | null;

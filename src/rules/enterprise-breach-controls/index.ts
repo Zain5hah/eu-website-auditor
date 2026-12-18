@@ -4,6 +4,7 @@ import {
   extractEnclosingBlock,
   getLineAndColumn,
   isCodeFile,
+  maskHtmlToInlineScriptsPreserveLines,
   scanPatterns,
   stripCommentsPreserveLines,
   type PatternSpec,
@@ -32,6 +33,22 @@ const PATTERNS: PatternSpec[] = [
 const parsed = ConfigSchema.parse(JSON.parse(rawInput));`,
     remediationSummary:
       'Eliminate eval/new Function/vm.runInNewContext and replace unsafe yaml.load() with JSON.parse or safe YAML schemas.',
+  },
+  {
+    regex:
+      /(?<![.\w$])(?:(?:window|globalThis)\s*\.\s*)?set(?:Timeout|Interval)\s*\(\s*(?:'[^'\n]*'|"[^"\n]*"|`[^`]*`)/g,
+    title: 'String-based setTimeout/setInterval enables arbitrary code execution',
+    severity: 'CRITICAL',
+    owaspAsvs: 'V5.2 / V5.5 Code Injection',
+    euStandard: 'EU Cyber Resilience Act',
+    exploitScenario:
+      'Passing a string literal or template literal to setTimeout() or setInterval() invokes implicit eval(), enabling arbitrary JavaScript execution and bypassing strict CSP.',
+    fixCode: `// Pass a function reference instead of a code string
+setTimeout(() => {
+  refreshSessionStatus();
+}, 1000);`,
+    remediationSummary:
+      'Replace string arguments in setTimeout() and setInterval() with function callbacks.',
   },
   {
     regex:
@@ -291,10 +308,12 @@ export const enterpriseBreachControlsRule: AuditRule = {
   severity: RULE_META.severity,
   owaspAsvs: RULE_META.owaspAsvs,
   euStandard: RULE_META.euStandard,
-  supportedExtensions: ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'],
+  supportedExtensions: ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs', '.html', '.htm'],
   scan(file: ScannedFile): AuditFinding[] {
-    if (!isCodeFile(file)) return [];
-    const cleaned = stripCommentsPreserveLines(file.content);
+    if (!isCodeFile(file) && file.language !== 'html') return [];
+    const cleaned = isCodeFile(file)
+      ? stripCommentsPreserveLines(file.content)
+      : maskHtmlToInlineScriptsPreserveLines(file.content);
     const findings = scanPatterns(file, cleaned, PATTERNS, RULE_META);
     const seenKeys = new Set<string>(findings.map((f) => `${f.title}:${f.line}`));
 

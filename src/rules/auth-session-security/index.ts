@@ -4,6 +4,7 @@ import {
   extractEnclosingBlock,
   getLineAndColumn,
   isCodeFile,
+  maskHtmlToInlineScriptsPreserveLines,
   scanPatterns,
   stripCommentsPreserveLines,
   type PatternSpec,
@@ -95,6 +96,20 @@ const agent = new https.Agent({ rejectUnauthorized: true });`,
     remediationSummary:
       'Remove NODE_TLS_REJECT_UNAUTHORIZED="0" and rejectUnauthorized: false; configure proper CA certificates instead.',
   },
+  {
+    regex:
+      /(?:localStorage|sessionStorage)\.setItem\s*\(\s*(?:['"`][^'"`\n]*(?:password|passwd|token|jwt|secret|api[_-]?key|bearer|\bauth\b|auth[_-]|[_-]auth|userauth)[^'"`\n]*['"`]\s*,|[^,)\n]+,\s*[^;\n]*\b(?:password|passwd|token|jwt|secret|authToken|accessToken|refreshToken|idToken|apiKey|bearer)\b)/gi,
+    title: 'Sensitive credential or auth token stored in browser localStorage/sessionStorage',
+    severity: 'HIGH',
+    owaspAsvs: 'V8.2 / V3.4 Client Credential Storage',
+    euStandard: 'GDPR Art. 25/32',
+    exploitScenario:
+      'Credentials, JWTs, API keys, or session secrets saved in localStorage or sessionStorage can be stolen by any XSS payload or third-party script running on the page.',
+    fixCode: `// Store authentication tokens exclusively in HttpOnly, Secure, SameSite cookies set by the server
+await fetch('/api/auth/session', { method: 'POST', credentials: 'include' });`,
+    remediationSummary:
+      'Never store passwords, JWTs, auth tokens, or secrets in localStorage or sessionStorage; use HttpOnly Secure server cookies.',
+  },
 ];
 
 const JWT_DECODE_RE = /\bjwt\.decode\s*\(/g;
@@ -111,10 +126,12 @@ export const authSessionSecurityRule: AuditRule = {
   severity: RULE_META.severity,
   owaspAsvs: RULE_META.owaspAsvs,
   euStandard: RULE_META.euStandard,
-  supportedExtensions: ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs'],
+  supportedExtensions: ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs', '.html', '.htm'],
   scan(file: ScannedFile): AuditFinding[] {
-    if (!isCodeFile(file)) return [];
-    const cleaned = stripCommentsPreserveLines(file.content);
+    if (!isCodeFile(file) && file.language !== 'html') return [];
+    const cleaned = isCodeFile(file)
+      ? stripCommentsPreserveLines(file.content)
+      : maskHtmlToInlineScriptsPreserveLines(file.content);
     const findings = scanPatterns(file, cleaned, PATTERNS, RULE_META);
     const seenKeys = new Set<string>(findings.map((f) => `${f.title}:${f.line}`));
 

@@ -269,6 +269,7 @@ app.use((_req, res, next) => {
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'self'" />
     <title>EU-Compliant Secure App</title>
   </head>

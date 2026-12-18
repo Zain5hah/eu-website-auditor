@@ -5,8 +5,8 @@ import {
   isCodeFile,
   isExampleEnvPath,
   scanPatterns,
+  stripCommentsInsideHtmlScriptsPreserveLines,
   stripCommentsPreserveLines,
-  stripHtmlCommentsPreserveLines,
   type PatternSpec,
 } from '../shared.ts';
 
@@ -183,7 +183,7 @@ DATABASE_URL=`,
     const content = isCodeFile(file)
       ? stripCommentsPreserveLines(file.content)
       : file.language === 'html'
-        ? stripHtmlCommentsPreserveLines(file.content)
+        ? stripCommentsInsideHtmlScriptsPreserveLines(file.content)
         : file.content;
 
     const findings = scanPatterns(file, content, CODE_SECRET_PATTERNS, RULE_META);

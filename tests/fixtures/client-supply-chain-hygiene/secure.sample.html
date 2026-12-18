@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://static.example.eu; style-src 'self' https://static.example.eu; object-src 'none'; base-uri 'self'" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>Secure Client Supply Chain</title>
+    <link rel="stylesheet" href="https://static.example.eu/theme.css" integrity="sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC" crossorigin="anonymous" />
+    <script src="https://static.example.eu/vendor.js" integrity="sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC" crossorigin="anonymous"></script>
+  </head>
+  <body>
+    <button type="button" id="checkout-btn">Checkout</button>
+    <script>
+      const btn = document.getElementById('checkout-btn');
+      btn?.addEventListener('click', () => {
+        btn.textContent = 'Processing';
+      });
+    </script>
+  </body>
+</html>

@@ -10,6 +10,9 @@ import { corsCspHeadersRule } from './cors-csp-headers/index.ts';
 import { missingRateLimitRule } from './missing-rate-limit/index.ts';
 import { authSessionSecurityRule } from './auth-session-security/index.ts';
 import { enterpriseBreachControlsRule } from './enterprise-breach-controls/index.ts';
+import { gdprTrackingConsentRule } from './gdpr-tracking-consent/index.ts';
+import { clientSupplyChainHygieneRule } from './client-supply-chain-hygiene/index.ts';
+import { euHardeningAccessibilityRule } from './eu-hardening-accessibility/index.ts';
 
 export const ALL_RULES: AuditRule[] = [
   singleAdminRbacRule,
@@ -23,6 +26,9 @@ export const ALL_RULES: AuditRule[] = [
   missingRateLimitRule,
   authSessionSecurityRule,
   enterpriseBreachControlsRule,
+  gdprTrackingConsentRule,
+  clientSupplyChainHygieneRule,
+  euHardeningAccessibilityRule,
 ];
 
 export {
@@ -37,4 +43,7 @@ export {
   missingRateLimitRule,
   authSessionSecurityRule,
   enterpriseBreachControlsRule,
+  gdprTrackingConsentRule,
+  clientSupplyChainHygieneRule,
+  euHardeningAccessibilityRule,
 };

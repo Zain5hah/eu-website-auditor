@@ -1,5 +1,6 @@
 export * from './astParser';
 export * from './folderLoader';
+export * from './languageDetector';
 export * from './zipLoader';
 export * from './githubLoader';
 export * from './liveUrlLoader';
