@@ -83,7 +83,7 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   };
 
   return (
-    <section className="card input-panel" aria-label="Audit Input Source">
+    <section className="glossy-squircle input-panel" aria-label="Audit Input Source">
       {isScanning && (
         <div className="scan-progress-bar" aria-hidden="true">
           <div className="scan-progress-beam" />
@@ -141,7 +141,7 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             onClick={() => onAuditFiles(VULNERABLE_DEMO_FILES, 'demo:vulnerable-ai-app')}
           >
             <ShieldAlert size={15} />
-            Vulnerable AI-Generated App Demo
+            Sample: Vulnerable
           </button>
           <button
             type="button"
@@ -150,7 +150,7 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             onClick={() => onAuditFiles(SECURE_DEMO_FILES, 'demo:eu-compliant-secure-app')}
           >
             <ShieldCheck size={15} />
-            EU-Compliant Secure App Demo
+            Sample: Secure
           </button>
         </div>
       </div>
@@ -177,7 +177,18 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
               </select>
             </label>
 
-            <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontWeight: 600, flex: 1, minWidth: '200px', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <label
+              style={{
+                fontSize: '0.8rem',
+                color: 'var(--text-secondary)',
+                fontWeight: 600,
+                flex: 1,
+                minWidth: '200px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+              }}
+            >
               Filename
               <input
                 type="text"
@@ -224,7 +235,7 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             <FileArchive size={28} color="var(--accent-primary)" />
             <strong style={{ fontSize: '0.92rem' }}>Upload .zip Archive</strong>
             <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              Extracted 100% locally in browser memory via JSZip
+              Extracted in browser memory via JSZip
             </span>
             <input
               ref={zipInputRef}
@@ -340,12 +351,14 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
           <div className="live-url-note">
             <Info size={16} className="live-url-note-icon" />
             <div>
-              <strong>100% Client-Side Browser Inspection (Zero Proxy Servers, Zero API Keys):</strong>{' '}
-              Requests run directly from your browser via unauthenticated <code>fetch()</code>. Accessible HTML,
-              CORS-readable scripts/stylesheets, exposed security headers, and same-origin links are audited locally.
-              When browser CORS (<code>Access-Control-Allow-Origin</code> / <code>Access-Control-Expose-Headers</code>)
-              restricts deeper HTML, script, asset, or header inspection, the report explicitly detects and displays
-              those limitations instead of failing silently.
+              <strong>Direct Browser Inspection (CORS Applies):</strong>{' '}
+              Requests run directly from your browser via unauthenticated <code>fetch()</code>.
+              Accessible HTML, CORS-readable scripts/stylesheets, exposed security headers, and
+              same-origin links are audited locally. When browser CORS (
+              <code>Access-Control-Allow-Origin</code> /{' '}
+              <code>Access-Control-Expose-Headers</code>) restricts deeper HTML, script, asset, or
+              header inspection, the report explicitly detects and displays those limitations
+              instead of failing silently.
             </div>
           </div>
         </div>

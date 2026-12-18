@@ -6,11 +6,9 @@ import {
   Download,
   FileJson,
   FileText,
-  Lock,
   Github,
-  Cpu,
-  Globe,
-  Link2,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import type { AuditReport, EUStandard, ScannedFile, Severity } from './types/audit';
 import {
@@ -24,11 +22,16 @@ import {
   exportReportAsMarkdown,
 } from './engine';
 import { ALL_RULES } from './rules';
+import { SPATIAL_3D_CONFIG, type SceneId } from './config/spatial3dTypes';
+import { Spatial3DStage } from './components/Spatial3DStage';
+import { AuthorWatermark } from './components/AuthorWatermark';
 import { InputSourcePanel } from './components/InputSourcePanel';
 import { ScoreGauge } from './components/ScoreGauge';
 import { ComplianceBreakdown } from './components/ComplianceBreakdown';
 import { VulnerabilityInspector } from './components/VulnerabilityInspector';
-import { VULNERABLE_DEMO_FILES } from './components/SamplePresets';
+import { SECURE_DEMO_FILES, VULNERABLE_DEMO_FILES } from './components/SamplePresets';
+
+const SCENE_IDS: SceneId[] = ['01', '02', '03', '04'];
 
 function triggerFileDownload(filename: string, content: string, mimeType: string): void {
   const blob = new Blob([content], { type: mimeType });
@@ -44,6 +47,7 @@ function triggerFileDownload(filename: string, content: string, mimeType: string
 
 export function App(): React.ReactElement {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [activeSceneId, setActiveSceneId] = useState<SceneId>(SPATIAL_3D_CONFIG.defaultSceneId);
   const [report, setReport] = useState<AuditReport | null>(() =>
     runAudit(VULNERABLE_DEMO_FILES, ALL_RULES, 'demo:vulnerable-ai-app'),
   );
@@ -142,7 +146,8 @@ export function App(): React.ReactElement {
 
   const handleExportJson = () => {
     if (!report) return;
-    const slug = report.sourceLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'audit';
+    const slug =
+      report.sourceLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'audit';
     triggerFileDownload(
       `eu-audit-${slug}.json`,
       exportReportAsJson(report),
@@ -152,7 +157,8 @@ export function App(): React.ReactElement {
 
   const handleExportMarkdown = () => {
     if (!report) return;
-    const slug = report.sourceLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'audit';
+    const slug =
+      report.sourceLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'audit';
     triggerFileDownload(
       `eu-audit-${slug}.md`,
       exportReportAsMarkdown(report),
@@ -160,45 +166,68 @@ export function App(): React.ReactElement {
     );
   };
 
+  const activeBackdrop = SPATIAL_3D_CONFIG.ambientBackdrops[activeSceneId][theme];
+
   return (
     <div className="app-shell">
-      <div className="ambient-canvas" aria-hidden="true">
-        <div className="ambient-orb ambient-orb--1" />
-        <div className="ambient-orb ambient-orb--2" />
-        <div className="ambient-orb ambient-orb--3" />
-        <div className="ambient-grid" />
-      </div>
+      <div
+        className="spatial-ambient-backdrop"
+        style={{ background: activeBackdrop }}
+        aria-hidden="true"
+      />
 
-      <header className="app-header">
-        <div className="header-inner">
+      <AuthorWatermark theme={theme} />
+
+      <div className="floating-nav-wrap">
+        <header className="apple-floating-nav">
           <div className="brand">
             <div className="brand-icon">
-              <Shield size={22} />
+              <Shield size={18} />
             </div>
             <div>
-              <h1 className="brand-title">EU-Standard Zero-API Website Auditor</h1>
-              <div className="brand-subtitle">
-                <span className="zero-api-badge">
-                  <span className="live-dot" aria-hidden="true" />
-                  <Lock size={10} />
-                  ZERO API KEYS • 100% LOCAL
-                </span>
-                <span>GDPR Art. 25/32 • EU CRA • NIS2 • PSD2 • OWASP ASVS</span>
-              </div>
+              <h1 className="brand-title">EU Website Auditor</h1>
+              <div className="brand-meta">GDPR • CRA • NIS2 • PSD2</div>
             </div>
           </div>
 
+          <nav className="nav-scene-group" aria-label="3D Spatial Scenes">
+            {SCENE_IDS.map((sceneId) => {
+              const scene = SPATIAL_3D_CONFIG.scenes[sceneId];
+              const isSelected = activeSceneId === sceneId;
+              return (
+                <button
+                  key={sceneId}
+                  type="button"
+                  className={`nav-scene-pill ${isSelected ? 'active' : ''}`}
+                  aria-pressed={isSelected}
+                  onClick={() => setActiveSceneId(sceneId)}
+                >
+                  {scene.shortLabel}
+                </button>
+              );
+            })}
+          </nav>
+
           <div className="header-actions">
-            <a
-              className="btn"
-              href="https://github.com/Zain5hah/eu-website-auditor"
-              target="_blank"
-              rel="noopener noreferrer"
-              title="View open-source repository on GitHub"
+            <button
+              type="button"
+              className="btn btn-danger-outline"
+              disabled={isScanning}
+              onClick={() => executeAudit(VULNERABLE_DEMO_FILES, 'demo:vulnerable-ai-app')}
             >
-              <Github size={15} />
-              GitHub
-            </a>
+              <ShieldAlert size={14} />
+              Sample: Vulnerable
+            </button>
+            <button
+              type="button"
+              className="btn btn-success-outline"
+              disabled={isScanning}
+              onClick={() => executeAudit(SECURE_DEMO_FILES, 'demo:eu-compliant-secure-app')}
+            >
+              <ShieldCheck size={14} />
+              Sample: Secure
+            </button>
+
             {report && (
               <>
                 <button
@@ -207,8 +236,8 @@ export function App(): React.ReactElement {
                   onClick={handleExportJson}
                   title="Download JSON Audit Report"
                 >
-                  <FileJson size={15} />
-                  Download JSON Report
+                  <FileJson size={14} />
+                  JSON
                 </button>
                 <button
                   type="button"
@@ -216,12 +245,24 @@ export function App(): React.ReactElement {
                   onClick={handleExportMarkdown}
                   title="Download Markdown Audit Report"
                 >
-                  <FileText size={15} />
-                  <Download size={14} />
-                  Download Markdown Report
+                  <FileText size={14} />
+                  <Download size={13} />
+                  Markdown
                 </button>
               </>
             )}
+
+            <a
+              className="btn btn-icon"
+              href="https://github.com/Zain5hah/eu-website-auditor"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="View repository on GitHub"
+              title="View repository on GitHub"
+            >
+              <Github size={16} />
+            </a>
+
             <button
               type="button"
               className="btn btn-icon"
@@ -229,38 +270,20 @@ export function App(): React.ReactElement {
               title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
               onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
             >
-              {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
             </button>
           </div>
-        </div>
-      </header>
+        </header>
+      </div>
 
       <main className="main-container">
-        <section className="card hero-banner" aria-label="Auditor Overview">
-          <div className="hero-copy">
-            <span className="hero-kicker">Deterministic EU Security &amp; Compliance Engine</span>
-            <h2 className="hero-headline">
-              Audit AI-generated websites, source repos, and live URLs with zero AI or API keys
-            </h2>
-            <p className="hero-desc">
-              Runs 100% locally in your browser via Acorn AST parsing, lexical rules, link-graph checks, and supply-chain verification.
-            </p>
-          </div>
-          <div className="hero-pills">
-            <span className="hero-pill">
-              <Cpu size={13} color="var(--accent-primary)" />
-              {ALL_RULES.length} EU/OWASP Rule Units
-            </span>
-            <span className="hero-pill">
-              <Link2 size={13} color="var(--accent-secondary)" />
-              Link &amp; Package Graph
-            </span>
-            <span className="hero-pill">
-              <Globe size={13} color="var(--status-pass)" />
-              Live URL CORS Transparency
-            </span>
-          </div>
-        </section>
+        <Spatial3DStage
+          activeSceneId={activeSceneId}
+          onSelectScene={setActiveSceneId}
+          report={report}
+          theme={theme}
+          isScanning={isScanning}
+        />
 
         <InputSourcePanel
           isScanning={isScanning}
@@ -303,8 +326,10 @@ export function App(): React.ReactElement {
       </main>
 
       <footer className="app-footer">
-        <span>Deterministic AST, regex, link-graph, package-integrity &amp; client-side live-URL engine ({ALL_RULES.length} EU rule units active).</span>
-        <span>All analysis runs locally in your browser — zero AI models, zero API keys, zero proxy servers.</span>
+        <span>
+          EU Website Auditor • {ALL_RULES.length} deterministic EU &amp; OWASP rule units active.
+        </span>
+        <span>GDPR Art. 25/32 • EU Cyber Resilience Act • NIS2 • PSD2</span>
       </footer>
     </div>
   );

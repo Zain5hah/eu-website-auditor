@@ -1,5 +1,13 @@
 import React from 'react';
-import { ShieldCheck, ShieldAlert, Link2, PackageCheck, Globe, AlertTriangle, Lock } from 'lucide-react';
+import {
+  ShieldCheck,
+  ShieldAlert,
+  Link2,
+  PackageCheck,
+  Globe,
+  AlertTriangle,
+  Lock,
+} from 'lucide-react';
 import type { AuditReport, EUStandard, LiveCorsStatus } from '../types/audit';
 
 interface ComplianceBreakdownProps {
@@ -18,8 +26,15 @@ const EU_STANDARDS_ORDER: EUStandard[] = [
 const EU_DESCRIPTIONS: Record<EUStandard, string> = {
   'GDPR Art. 25/32': 'Data protection by design, PII minimization & encryption',
   'EU Cyber Resilience Act': 'Secure-by-default software, secrets & supply-chain hygiene',
-  'NIS2': 'Access control, rate limiting, incident & network resilience',
-  'PSD2': 'Payment integrity, SCA/price validation & webhook authenticity',
+  NIS2: 'Access control, rate limiting, incident & network resilience',
+  PSD2: 'Payment integrity, SCA/price validation & webhook authenticity',
+};
+
+const EU_SCOPE_TAGS: Record<EUStandard, string[]> = {
+  'GDPR Art. 25/32': ['GDPR', 'ePrivacy'],
+  'EU Cyber Resilience Act': ['CRA', 'EU AI Act'],
+  NIS2: ['NIS2', 'DORA'],
+  PSD2: ['PSD2/PSD3'],
 };
 
 const LIVE_STATUS_META: Record<
@@ -52,13 +67,23 @@ const LIVE_STATUS_META: Record<
   },
 };
 
+function computeStandardHealthPercent(
+  critical: number,
+  high: number,
+  medium: number,
+  low: number,
+): number {
+  const penalty = critical * 35 + high * 20 + medium * 10 + low * 5;
+  return Math.max(8, Math.min(100, 100 - penalty));
+}
+
 export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
   report,
   activeStandard,
   onSelectStandard,
 }) => {
   const breakdownByStd = new Map(
-    report.complianceBreakdown.map((item) => [item.euStandard, item])
+    report.complianceBreakdown.map((item) => [item.euStandard, item]),
   );
 
   const liveAudit = report.liveAudit;
@@ -70,16 +95,43 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
     ? liveAudit.accessibleHeaders.filter((h) => h.status === 'present')
     : [];
 
+  const linkIssueCount =
+    report.linkGraph.brokenInternalLinks +
+    report.linkGraph.mixedContentLinks +
+    report.linkGraph.insecureExternalLinks;
+  const linkHealthPercent = isUnverifiedLiveBlock
+    ? 0
+    : Math.max(12, Math.min(100, 100 - linkIssueCount * 20));
+
+  const pkgIssueCount =
+    report.packageAudit.suspiciousPackages +
+    report.packageAudit.typosquattedPackages +
+    report.packageAudit.unpinnedVersions;
+  const pkgHealthPercent = isUnverifiedLiveBlock
+    ? 0
+    : Math.max(12, Math.min(100, 100 - pkgIssueCount * 22));
+
   return (
-    <section className="card compliance-panel" aria-label="EU Compliance and Infrastructure Breakdown">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+    <section
+      className="glossy-squircle compliance-panel"
+      aria-label="EU Compliance and Infrastructure Breakdown"
+    >
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '0.5rem',
+        }}
+      >
         <h2 className="section-heading">
           <ShieldCheck size={17} color="var(--accent-primary)" />
-          EU &amp; Enterprise Compliance Breakdown
+          EU Compliance Breakdown
         </h2>
         <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
           {isUnverifiedLiveBlock
-            ? 'Client-side source inspection was blocked — standards remain unverified'
+            ? 'Direct browser inspection was blocked — standards remain unverified'
             : 'Click any standard card to filter findings'}
         </span>
       </div>
@@ -96,6 +148,16 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
           };
           const isPassing = !isUnverifiedLiveBlock && item.total === 0;
           const isActive = activeStandard === std;
+          const healthPercent = isUnverifiedLiveBlock
+            ? 100
+            : isPassing
+              ? 100
+              : computeStandardHealthPercent(
+                  item.critical,
+                  item.high,
+                  item.medium,
+                  item.low,
+                );
 
           const badgeStyle = isUnverifiedLiveBlock
             ? {
@@ -106,7 +168,9 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
             : {
                 background: isPassing ? 'var(--status-pass-bg)' : 'var(--sev-critical-bg)',
                 color: isPassing ? 'var(--status-pass)' : 'var(--sev-critical)',
-                border: `1px solid ${isPassing ? 'var(--status-pass-border)' : 'var(--sev-critical-border)'}`,
+                border: `1px solid ${
+                  isPassing ? 'var(--status-pass-border)' : 'var(--sev-critical-border)'
+                }`,
               };
 
           const badgeText = isUnverifiedLiveBlock
@@ -115,17 +179,17 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
               ? 'PASS'
               : `${item.total} ISSUE${item.total === 1 ? '' : 'S'}`;
 
-          const statusModifier = isUnverifiedLiveBlock
-            ? 'eu-card--unverified'
+          const barClass = isUnverifiedLiveBlock
+            ? 'eu-progress-fill--unverified'
             : isPassing
-              ? 'eu-card--pass'
-              : 'eu-card--fail';
+              ? 'eu-progress-fill--pass'
+              : 'eu-progress-fill--fail';
 
           return (
             <button
               key={std}
               type="button"
-              className={`eu-card ${statusModifier} ${isActive ? 'active-filter' : ''}`}
+              className={`eu-card ${isActive ? 'active-filter' : ''}`}
               onClick={() => onSelectStandard(isActive ? 'ALL' : std)}
             >
               <div className="eu-card-header">
@@ -134,9 +198,26 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
                   {badgeText}
                 </span>
               </div>
+
+              <div className="eu-progress-track" aria-hidden="true">
+                <div
+                  className={`eu-progress-fill ${barClass}`}
+                  style={{ width: `${healthPercent}%` }}
+                />
+              </div>
+
               <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
                 {EU_DESCRIPTIONS[std]}
               </div>
+
+              <div className="eu-scope-tags">
+                {EU_SCOPE_TAGS[std].map((tag) => (
+                  <span key={tag} className="eu-scope-chip">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+
               <div className="eu-sev-row mono">
                 <span style={{ color: item.critical > 0 ? 'var(--sev-critical)' : undefined }}>
                   CRIT: {item.critical}
@@ -189,13 +270,25 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
             </div>
             <div className="live-metric-box">
               <span>CORS-Hidden Headers</span>
-              <strong style={{ color: liveAudit.corsRestrictedHeaders.length > 0 ? 'var(--status-unverified)' : undefined }}>
+              <strong
+                style={{
+                  color:
+                    liveAudit.corsRestrictedHeaders.length > 0
+                      ? 'var(--status-unverified)'
+                      : undefined,
+                }}
+              >
                 {liveAudit.corsRestrictedHeaders.length}
               </strong>
             </div>
             <div className="live-metric-box">
               <span>Blocked Assets</span>
-              <strong style={{ color: liveAudit.blockedAssets.length > 0 ? 'var(--status-unverified)' : undefined }}>
+              <strong
+                style={{
+                  color:
+                    liveAudit.blockedAssets.length > 0 ? 'var(--status-unverified)' : undefined,
+                }}
+              >
                 {liveAudit.blockedAssets.length}
               </strong>
             </div>
@@ -254,7 +347,9 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
             <div className="live-detail-block">
               <div className="live-detail-heading">
                 <AlertTriangle size={13} color="var(--status-unverified)" />
-                <span>CORS-Blocked Script / Stylesheet Assets ({liveAudit.blockedAssets.length})</span>
+                <span>
+                  CORS-Blocked Script / Stylesheet Assets ({liveAudit.blockedAssets.length})
+                </span>
               </div>
               <ul className="live-asset-list mono">
                 {liveAudit.blockedAssets.map((asset) => (
@@ -268,7 +363,9 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
             <div className="live-detail-block">
               <div className="live-detail-heading">
                 <Link2 size={13} color="var(--sev-high)" />
-                <span>Probed Broken Same-Origin Links ({liveAudit.probedBrokenLinkDetails.length})</span>
+                <span>
+                  Probed Broken Same-Origin Links ({liveAudit.probedBrokenLinkDetails.length})
+                </span>
               </div>
               <ul className="live-asset-list mono">
                 {liveAudit.probedBrokenLinkDetails.map((item) => (
@@ -287,18 +384,27 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span className="section-heading" style={{ fontSize: '0.86rem' }}>
               <Link2 size={15} color="var(--accent-primary)" />
-              Link Graph Summary
+              EU Link Integrity
             </span>
             {isUnverifiedLiveBlock ? (
               <AlertTriangle size={15} color="var(--status-unverified)" />
-            ) : report.linkGraph.brokenInternalLinks +
-                report.linkGraph.mixedContentLinks +
-                report.linkGraph.insecureExternalLinks ===
-              0 ? (
+            ) : linkIssueCount === 0 ? (
               <ShieldCheck size={15} color="var(--status-pass)" />
             ) : (
               <ShieldAlert size={15} color="var(--sev-high)" />
             )}
+          </div>
+          <div className="eu-progress-track" aria-hidden="true">
+            <div
+              className={`eu-progress-fill ${
+                isUnverifiedLiveBlock
+                  ? 'eu-progress-fill--unverified'
+                  : linkIssueCount === 0
+                    ? 'eu-progress-fill--pass'
+                    : 'eu-progress-fill--fail'
+              }`}
+              style={{ width: `${isUnverifiedLiveBlock ? 100 : linkHealthPercent}%` }}
+            />
           </div>
           <div className="infra-stats mono">
             <div className="infra-stat">
@@ -307,19 +413,33 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
             </div>
             <div className="infra-stat">
               <span>Broken Internal</span>
-              <strong style={{ color: report.linkGraph.brokenInternalLinks > 0 ? 'var(--sev-high)' : undefined }}>
+              <strong
+                style={{
+                  color: report.linkGraph.brokenInternalLinks > 0 ? 'var(--sev-high)' : undefined,
+                }}
+              >
                 {report.linkGraph.brokenInternalLinks}
               </strong>
             </div>
             <div className="infra-stat">
               <span>Mixed Content</span>
-              <strong style={{ color: report.linkGraph.mixedContentLinks > 0 ? 'var(--sev-critical)' : undefined }}>
+              <strong
+                style={{
+                  color:
+                    report.linkGraph.mixedContentLinks > 0 ? 'var(--sev-critical)' : undefined,
+                }}
+              >
                 {report.linkGraph.mixedContentLinks}
               </strong>
             </div>
             <div className="infra-stat">
               <span>Insecure External</span>
-              <strong style={{ color: report.linkGraph.insecureExternalLinks > 0 ? 'var(--sev-medium)' : undefined }}>
+              <strong
+                style={{
+                  color:
+                    report.linkGraph.insecureExternalLinks > 0 ? 'var(--sev-medium)' : undefined,
+                }}
+              >
                 {report.linkGraph.insecureExternalLinks}
               </strong>
             </div>
@@ -330,18 +450,27 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span className="section-heading" style={{ fontSize: '0.86rem' }}>
               <PackageCheck size={15} color="var(--accent-primary)" />
-              Package Integrity Summary
+              EU Supply Chain
             </span>
             {isUnverifiedLiveBlock ? (
               <AlertTriangle size={15} color="var(--status-unverified)" />
-            ) : report.packageAudit.suspiciousPackages +
-                report.packageAudit.typosquattedPackages +
-                report.packageAudit.unpinnedVersions ===
-              0 ? (
+            ) : pkgIssueCount === 0 ? (
               <ShieldCheck size={15} color="var(--status-pass)" />
             ) : (
               <ShieldAlert size={15} color="var(--sev-high)" />
             )}
+          </div>
+          <div className="eu-progress-track" aria-hidden="true">
+            <div
+              className={`eu-progress-fill ${
+                isUnverifiedLiveBlock
+                  ? 'eu-progress-fill--unverified'
+                  : pkgIssueCount === 0
+                    ? 'eu-progress-fill--pass'
+                    : 'eu-progress-fill--fail'
+              }`}
+              style={{ width: `${isUnverifiedLiveBlock ? 100 : pkgHealthPercent}%` }}
+            />
           </div>
           <div className="infra-stats mono">
             <div className="infra-stat">
@@ -350,19 +479,36 @@ export const ComplianceBreakdown: React.FC<ComplianceBreakdownProps> = ({
             </div>
             <div className="infra-stat">
               <span>Suspicious / AI</span>
-              <strong style={{ color: report.packageAudit.suspiciousPackages > 0 ? 'var(--sev-critical)' : undefined }}>
+              <strong
+                style={{
+                  color:
+                    report.packageAudit.suspiciousPackages > 0 ? 'var(--sev-critical)' : undefined,
+                }}
+              >
                 {report.packageAudit.suspiciousPackages}
               </strong>
             </div>
             <div className="infra-stat">
               <span>Typosquatted</span>
-              <strong style={{ color: report.packageAudit.typosquattedPackages > 0 ? 'var(--sev-critical)' : undefined }}>
+              <strong
+                style={{
+                  color:
+                    report.packageAudit.typosquattedPackages > 0
+                      ? 'var(--sev-critical)'
+                      : undefined,
+                }}
+              >
                 {report.packageAudit.typosquattedPackages}
               </strong>
             </div>
             <div className="infra-stat">
               <span>Unpinned</span>
-              <strong style={{ color: report.packageAudit.unpinnedVersions > 0 ? 'var(--sev-medium)' : undefined }}>
+              <strong
+                style={{
+                  color:
+                    report.packageAudit.unpinnedVersions > 0 ? 'var(--sev-medium)' : undefined,
+                }}
+              >
                 {report.packageAudit.unpinnedVersions}
               </strong>
             </div>

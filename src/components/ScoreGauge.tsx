@@ -1,6 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Clock, FileCode2, AlignLeft, ShieldOff, WifiOff, AlertTriangle } from 'lucide-react';
-import type { AuditReport, Severity } from '../types/audit';
+import {
+  Clock,
+  FileCode2,
+  AlignLeft,
+  ShieldOff,
+  WifiOff,
+  AlertTriangle,
+  Globe,
+} from 'lucide-react';
+import type { AuditReport, LiveCorsStatus, Severity } from '../types/audit';
+import { getAuditMood } from '../utils/auditMood';
+import { MoodReactionBadge } from './MoodReactionBadge';
+import { SafetyProgressBar } from './SafetyProgressBar';
 
 interface ScoreGaugeProps {
   report: AuditReport;
@@ -54,12 +65,19 @@ const GRADE_STYLES: Record<
   },
   F: {
     stroke: 'var(--sev-critical)',
-    gradStart: '#f87171',
+    gradStart: '#fb7185',
     gradEnd: '#e11d48',
     bg: 'var(--sev-critical-bg)',
     text: 'var(--sev-critical)',
-    glow: 'radial-gradient(circle, rgba(248, 113, 113, 0.55) 0%, transparent 70%)',
+    glow: 'radial-gradient(circle, rgba(244, 63, 94, 0.55) 0%, transparent 70%)',
   },
+};
+
+const LIVE_STATUS_LABELS: Record<LiveCorsStatus, string> = {
+  accessible: 'HTTP OK',
+  'partial-cors': 'Partial CORS',
+  'cors-blocked': 'CORS Blocked',
+  'network-error': 'Unreachable',
 };
 
 const SEVERITY_ORDER: Severity[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
@@ -119,14 +137,15 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
   const gradeStyle = GRADE_STYLES[report.grade];
   const gradientId = `gauge-grad-${report.grade}`;
 
+  const moodInfo = getAuditMood(report);
   const liveAudit = report.liveAudit;
   const isUnverifiedLiveBlock = Boolean(liveAudit?.corsBlocked && report.filesScanned === 0);
   const isNetworkError = liveAudit?.corsStatus === 'network-error';
   const unverifiedLabel = isNetworkError ? 'UNREACHABLE' : 'CORS BLOCKED';
 
   return (
-    <section className="card score-card" aria-label="Security Score Summary">
-      <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+    <section className="glossy-squircle score-card" aria-label="Security Score Summary">
+      <div className="score-card-header">
         <span className="section-heading">
           {isUnverifiedLiveBlock ? 'Live Inspection Status' : 'Security Score'}
         </span>
@@ -203,7 +222,7 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
                 stroke={`url(#${gradientId})`}
                 strokeDasharray={circumference}
                 strokeDashoffset={strokeDashoffset}
-                style={{ filter: `drop-shadow(0 0 8px ${gradeStyle.gradStart})` }}
+                style={{ filter: `drop-shadow(0 0 10px ${gradeStyle.gradStart})` }}
               />
             </svg>
             <div className="gauge-center">
@@ -232,6 +251,11 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
         </>
       )}
 
+      <div className="score-widgets-stack">
+        <MoodReactionBadge moodInfo={moodInfo} grade={report.grade} />
+        <SafetyProgressBar moodInfo={moodInfo} />
+      </div>
+
       <div className="severity-pills">
         {SEVERITY_ORDER.map((sev) => {
           const count = report.severityCounts[sev] ?? 0;
@@ -255,7 +279,7 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
         })}
       </div>
 
-      <div className="scan-meta">
+      <div className={`scan-meta ${liveAudit ? 'scan-meta--with-live' : ''}`}>
         <div>
           <div className="meta-item-label">
             <FileCode2 size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
@@ -277,6 +301,26 @@ export const ScoreGauge: React.FC<ScoreGaugeProps> = ({
           </div>
           <div className="meta-item-value mono">{report.durationMs}ms</div>
         </div>
+        {liveAudit && (
+          <div>
+            <div className="meta-item-label">
+              <Globe size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
+              Live HTTP
+            </div>
+            <div
+              className="meta-item-value mono"
+              style={{
+                color:
+                  liveAudit.corsStatus === 'accessible'
+                    ? 'var(--status-pass)'
+                    : 'var(--status-unverified)',
+                fontSize: '0.78rem',
+              }}
+            >
+              {LIVE_STATUS_LABELS[liveAudit.corsStatus]}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );
