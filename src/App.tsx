@@ -7,8 +7,6 @@ import {
   FileJson,
   FileText,
   Github,
-  ShieldAlert,
-  ShieldCheck,
 } from 'lucide-react';
 import type { AuditReport, EUStandard, ScannedFile, Severity } from './types/audit';
 import {
@@ -22,16 +20,14 @@ import {
   exportReportAsMarkdown,
 } from './engine';
 import { ALL_RULES } from './rules';
-import { SPATIAL_3D_CONFIG, type SceneId } from './config/spatial3dTypes';
+import { SPATIAL_3D_CONFIG } from './config/spatial3dTypes';
 import { Spatial3DStage } from './components/Spatial3DStage';
 import { AuthorWatermark } from './components/AuthorWatermark';
 import { InputSourcePanel } from './components/InputSourcePanel';
 import { ScoreGauge } from './components/ScoreGauge';
+import { SiteContextCard } from './components/SiteContextCard';
 import { ComplianceBreakdown } from './components/ComplianceBreakdown';
 import { VulnerabilityInspector } from './components/VulnerabilityInspector';
-import { SECURE_DEMO_FILES, VULNERABLE_DEMO_FILES } from './components/SamplePresets';
-
-const SCENE_IDS: SceneId[] = ['01', '02', '03', '04'];
 
 function triggerFileDownload(filename: string, content: string, mimeType: string): void {
   const blob = new Blob([content], { type: mimeType });
@@ -45,12 +41,23 @@ function triggerFileDownload(filename: string, content: string, mimeType: string
   URL.revokeObjectURL(url);
 }
 
+function isGitHubRepoUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim().startsWith('http') ? rawUrl.trim() : `https://${rawUrl.trim()}`);
+    if (u.hostname !== 'github.com' && u.hostname !== 'www.github.com') {
+      return false;
+    }
+    const parts = u.pathname.split('/').filter(Boolean);
+    // Route /owner/repo or /owner/repo/tree/... to GitHub repo loader (leave /blob/ for raw file check)
+    return parts.length >= 2 && parts[2] !== 'blob';
+  } catch {
+    return false;
+  }
+}
+
 export function App(): React.ReactElement {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  const [activeSceneId, setActiveSceneId] = useState<SceneId>(SPATIAL_3D_CONFIG.defaultSceneId);
-  const [report, setReport] = useState<AuditReport | null>(() =>
-    runAudit(VULNERABLE_DEMO_FILES, ALL_RULES, 'demo:vulnerable-ai-app'),
-  );
+  const [report, setReport] = useState<AuditReport | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [severityFilter, setSeverityFilter] = useState<Severity | 'ALL'>('ALL');
@@ -124,6 +131,11 @@ export function App(): React.ReactElement {
   };
 
   const handleAuditLiveUrl = async (url: string) => {
+    if (isGitHubRepoUrl(url)) {
+      await handleAuditGitHub(url);
+      return;
+    }
+
     setIsScanning(true);
     setErrorMessage(null);
     try {
@@ -137,7 +149,9 @@ export function App(): React.ReactElement {
       setErrorMessage(null);
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'Invalid website URL. Provide an http:// or https:// URL.',
+        err instanceof Error
+          ? err.message
+          : 'Invalid website URL. Provide an http:// or https:// URL.',
       );
     } finally {
       setIsScanning(false);
@@ -147,7 +161,10 @@ export function App(): React.ReactElement {
   const handleExportJson = () => {
     if (!report) return;
     const slug =
-      report.sourceLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'audit';
+      report.sourceLabel
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'audit';
     triggerFileDownload(
       `eu-audit-${slug}.json`,
       exportReportAsJson(report),
@@ -158,7 +175,10 @@ export function App(): React.ReactElement {
   const handleExportMarkdown = () => {
     if (!report) return;
     const slug =
-      report.sourceLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'audit';
+      report.sourceLabel
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'audit';
     triggerFileDownload(
       `eu-audit-${slug}.md`,
       exportReportAsMarkdown(report),
@@ -166,7 +186,7 @@ export function App(): React.ReactElement {
     );
   };
 
-  const activeBackdrop = SPATIAL_3D_CONFIG.ambientBackdrops[activeSceneId][theme];
+  const activeBackdrop = SPATIAL_3D_CONFIG.ambientBackdrops[theme];
 
   return (
     <div className="app-shell">
@@ -190,44 +210,7 @@ export function App(): React.ReactElement {
             </div>
           </div>
 
-          <nav className="nav-scene-group" aria-label="3D Spatial Scenes">
-            {SCENE_IDS.map((sceneId) => {
-              const scene = SPATIAL_3D_CONFIG.scenes[sceneId];
-              const isSelected = activeSceneId === sceneId;
-              return (
-                <button
-                  key={sceneId}
-                  type="button"
-                  className={`nav-scene-pill ${isSelected ? 'active' : ''}`}
-                  aria-pressed={isSelected}
-                  onClick={() => setActiveSceneId(sceneId)}
-                >
-                  {scene.shortLabel}
-                </button>
-              );
-            })}
-          </nav>
-
           <div className="header-actions">
-            <button
-              type="button"
-              className="btn btn-danger-outline"
-              disabled={isScanning}
-              onClick={() => executeAudit(VULNERABLE_DEMO_FILES, 'demo:vulnerable-ai-app')}
-            >
-              <ShieldAlert size={14} />
-              Sample: Vulnerable
-            </button>
-            <button
-              type="button"
-              className="btn btn-success-outline"
-              disabled={isScanning}
-              onClick={() => executeAudit(SECURE_DEMO_FILES, 'demo:eu-compliant-secure-app')}
-            >
-              <ShieldCheck size={14} />
-              Sample: Secure
-            </button>
-
             {report && (
               <>
                 <button
@@ -265,30 +248,24 @@ export function App(): React.ReactElement {
 
             <button
               type="button"
-              className="btn btn-icon"
+              className="btn theme-toggle-pill"
               aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
               title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
               onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
             >
-              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+              <span>{theme === 'dark' ? 'White' : 'Dark'}</span>
             </button>
           </div>
         </header>
       </div>
 
       <main className="main-container">
-        <Spatial3DStage
-          activeSceneId={activeSceneId}
-          onSelectScene={setActiveSceneId}
-          report={report}
-          theme={theme}
-          isScanning={isScanning}
-        />
+        <Spatial3DStage report={report} theme={theme} isScanning={isScanning} />
 
         <InputSourcePanel
           isScanning={isScanning}
           errorMessage={errorMessage}
-          onAuditFiles={executeAudit}
           onAuditZip={handleAuditZip}
           onAuditFolder={handleAuditFolder}
           onAuditPasted={handleAuditPasted}
@@ -312,6 +289,8 @@ export function App(): React.ReactElement {
               />
             </div>
 
+            <SiteContextCard report={report} />
+
             <VulnerabilityInspector
               findings={report.findings}
               liveAudit={report.liveAudit}
@@ -327,7 +306,7 @@ export function App(): React.ReactElement {
 
       <footer className="app-footer">
         <span>
-          EU Website Auditor • {ALL_RULES.length} deterministic EU &amp; OWASP rule units active.
+          EU Website Auditor • {ALL_RULES.length} EU &amp; OWASP rule units active.
         </span>
         <span>GDPR Art. 25/32 • EU Cyber Resilience Act • NIS2 • PSD2</span>
       </footer>

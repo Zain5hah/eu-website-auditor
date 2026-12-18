@@ -283,6 +283,95 @@ describe('Live Website URL Loader & CORS Transparency', () => {
     await expect(loadFromLiveUrl('javascript:alert(1)')).rejects.toThrow(/Only http:\/\/ and https:\/\//i);
     await expect(loadFromLiveUrl('file:///etc/passwd')).rejects.toThrow(/Only http:\/\/ and https:\/\//i);
   });
+
+  it('auto-resolves GitHub /blob/ file URLs to raw.githubusercontent.com without CORS errors', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://raw.githubusercontent.com/Zain5hah/eu-website-auditor/main/src/handler.ts') {
+        return createMockResponse('export const safe = true;\n', {
+          status: 200,
+          url,
+          headers: { 'content-type': 'text/plain; charset=utf-8' },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const res = await loadLiveWebsiteUrl(
+      'https://github.com/Zain5hah/eu-website-auditor/blob/main/src/handler.ts',
+      { fetchFn: fetchMock },
+    );
+
+    expect(res.liveAudit.fetchStrategy).toBe('github-raw');
+    expect(res.liveAudit.corsBlocked).toBe(false);
+    expect(res.files).toEqual([
+      { path: 'src/handler.ts', content: 'export const safe = true;\n', language: 'ts' },
+    ]);
+  });
+
+  it('falls back to public CORS relay when direct fetch is blocked, extracts siteContext, and avoids relay ACAO false positives', async () => {
+    const sampleHtml = [
+      '<!doctype html>',
+      '<html lang="de">',
+      '  <head>',
+      '    <title>Lidl Karriere Portal</title>',
+      '    <meta name="description" content="Jobs und Karriere bei Lidl">',
+      '    <meta name="viewport" content="width=device-width, initial-scale=1">',
+      '    <script src="https://www.googletagmanager.com/gtm.js?id=GTM-123"></script>',
+      '    <script src="/assets/bundle.js"></script>',
+      '  </head>',
+      '  <body>',
+      '    <div id="__next"></div>',
+      '    <form action="/apply" method="POST"><input name="email" /></form>',
+      '    <a href="/jobs">Jobs</a>',
+      '    <a href="https://partner.example.de/info" target="_blank" rel="noopener noreferrer">Partner</a>',
+      '  </body>',
+      '</html>',
+    ].join('\n');
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('https://api.allorigins.win/raw?')) {
+        return createMockResponse(sampleHtml, {
+          status: 200,
+          url,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'access-control-allow-origin': '*',
+          },
+        });
+      }
+      if (url.startsWith('https://api.allorigins.win/raw?url=https%3A%2F%2Fjobs.lidl.de%2Fassets%2Fbundle.js')) {
+        return createMockResponse('export const portalReady = true;', {
+          status: 200,
+          url,
+          headers: { 'content-type': 'application/javascript' },
+        });
+      }
+      throw new TypeError('CORS blocked direct browser fetch');
+    }) as unknown as typeof fetch;
+
+    const res = await loadFromLiveUrl('https://jobs.lidl.de/', { fetchFn: fetchMock });
+
+    expect(res.liveAudit.fetchStrategy).toBe('public-cors-relay');
+    expect(res.liveAudit.relayHost).toBe('api.allorigins.win');
+    expect(res.liveAudit.corsStatus).toBe('accessible');
+    expect(res.liveAudit.corsBlocked).toBe(false);
+    expect(res.files.length).toBeGreaterThanOrEqual(1);
+    expect(res.liveAudit.siteContext).toBeDefined();
+    expect(res.liveAudit.siteContext?.pageTitle).toBe('Lidl Karriere Portal');
+    expect(res.liveAudit.siteContext?.language).toBe('de');
+    expect(res.liveAudit.siteContext?.detectedStack).toContain('Next.js');
+    expect(res.liveAudit.siteContext?.trackingSignals).toContain('Google Tag Manager');
+    expect(res.liveAudit.siteContext?.thirdPartyDomains).toContain('www.googletagmanager.com');
+    expect(res.liveAudit.siteContext?.contextSummary).toContain('Lidl Karriere Portal');
+
+    const report = runAudit(res.files, ALL_RULES, res.sourceLabel, { liveAudit: res.liveAudit });
+    // Relay's own ACAO:* must NEVER produce a false-positive target finding
+    expect(
+      report.findings.some((f) => /Wildcard Access-Control-Allow-Origin/i.test(f.title)),
+    ).toBe(false);
+  });
 });
 
 describe('Source Loaders, Link Graph, Package Detector & Report Exporter', () => {

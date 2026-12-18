@@ -9,13 +9,13 @@ import { MoodReactionBadge } from '../src/components/MoodReactionBadge';
 import { SafetyProgressBar } from '../src/components/SafetyProgressBar';
 import { SECURE_DEMO_FILES, VULNERABLE_DEMO_FILES } from '../src/components/SamplePresets';
 import { ScoreGauge } from '../src/components/ScoreGauge';
+import { SiteContextCard } from '../src/components/SiteContextCard';
 import { Spatial3DStage } from '../src/components/Spatial3DStage';
 import { VulnerabilityInspector } from '../src/components/VulnerabilityInspector';
 import {
   loadSpatial3DConfig,
   SPATIAL_3D_CONFIG,
   validateSpatial3DConfig,
-  type SceneId,
 } from '../src/config/spatial3dTypes';
 import { runAudit } from '../src/engine';
 import { ALL_RULES } from '../src/rules';
@@ -108,36 +108,30 @@ function mountComponent(element: React.ReactElement): {
 }
 
 describe('1. JSON 3D Integration Config (spatial3d.json + spatial3dTypes.ts)', () => {
-  it('loads and validates all 4 scenes, camera, lighting, dark/light backdrops, and mood profiles', () => {
+  it('loads and validates the standard Telemetry config, camera, lighting, dark/light backdrops, and mood profiles', () => {
     const cfg = loadSpatial3DConfig();
     expect(cfg).toBe(SPATIAL_3D_CONFIG);
-    expect(cfg.version).toBe('1.0.0');
-    expect(cfg.defaultSceneId).toBe('01');
+    expect(cfg.version).toBe('2.0.0');
+    expect(cfg.defaultSceneId).toBe('telemetry');
 
     expect(cfg.camera.fov).toBeGreaterThan(0);
     expect(cfg.camera.position).toHaveLength(3);
     expect(cfg.lighting.rimLights.length).toBeGreaterThanOrEqual(2);
 
-    const sceneIds: SceneId[] = ['01', '02', '03', '04'];
-    for (const id of sceneIds) {
-      expect(cfg.scenes[id].id).toBe(id);
-      expect(cfg.scenes[id].shaderName.length).toBeGreaterThan(0);
-      expect(cfg.ambientBackdrops[id].dark.length).toBeGreaterThan(10);
-      expect(cfg.ambientBackdrops[id].light.length).toBeGreaterThan(10);
-      expect(cfg.ambientBackdrops[id].dark).not.toBe(cfg.ambientBackdrops[id].light);
-    }
+    expect(cfg.ambientBackdrops.dark.length).toBeGreaterThan(10);
+    expect(cfg.ambientBackdrops.light.length).toBeGreaterThan(10);
+    expect(cfg.ambientBackdrops.dark).not.toBe(cfg.ambientBackdrops.light);
 
-    expect(cfg.scenes['01'].ribbonParams?.mainRibbon.clearcoat).toBe(1.0);
-    expect(cfg.scenes['02'].fluidParams?.waveSpeed).toBeGreaterThan(0);
-    expect(cfg.scenes['03'].pendulumParams?.cordLength).toBeGreaterThan(0);
-    expect(cfg.scenes['04'].bokehParams?.particleCount).toBeGreaterThan(0);
+    expect(cfg.telemetry.id).toBe('telemetry');
+    expect(cfg.telemetry.shaderName).toBe('Bokeh-Orbital-Telemetry');
+    expect(cfg.telemetry.bokehParams.particleCount).toBeGreaterThan(0);
 
     for (const moodKey of ['idle', 'good', 'middle', 'bad'] as const) {
       const mood = cfg.moods[moodKey];
       expect(mood.primaryHex).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(mood.accentHex).toMatch(/^#[0-9a-fA-F]{6}$/);
       expect(mood.progressGradient).toContain('linear-gradient');
-      expect(mood.pendulumAmplitude).toBeGreaterThan(0);
+      expect(mood.motionMultiplier).toBeGreaterThan(0);
     }
   });
 
@@ -163,13 +157,13 @@ describe('1. JSON 3D Integration Config (spatial3d.json + spatial3dTypes.ts)', (
     missingLighting.lighting = { ambientIntensity: 1 };
     expect(() => validateSpatial3DConfig(missingLighting)).toThrow(/lighting/i);
 
-    const missingScene = clone();
-    delete (missingScene.scenes as Record<string, unknown>)['03'];
-    expect(() => validateSpatial3DConfig(missingScene)).toThrow(/scene "03"/i);
+    const missingTelemetry = clone();
+    missingTelemetry.telemetry = undefined;
+    expect(() => validateSpatial3DConfig(missingTelemetry)).toThrow(/telemetry/i);
 
     const missingBackdrop = clone();
-    delete (missingBackdrop.ambientBackdrops as Record<string, Record<string, unknown>>)['02'].light;
-    expect(() => validateSpatial3DConfig(missingBackdrop)).toThrow(/backdrop.*02/i);
+    delete (missingBackdrop.ambientBackdrops as Record<string, unknown>).light;
+    expect(() => validateSpatial3DConfig(missingBackdrop)).toThrow(/backdrop/i);
 
     const missingMood = clone();
     delete (missingMood.moods as Record<string, unknown>).good;
@@ -457,12 +451,13 @@ describe('5. UI Component Rendering & Integration', () => {
     expect(consoleErrorSpy).not.toHaveBeenCalled();
 
     // WebGL is unavailable in jsdom, so fallback backdrop renders cleanly
-    const stage = container.querySelector('[aria-label="Interactive 3D Spatial Audit Stage"]');
+    const stage = container.querySelector('[aria-label="Interactive 3D Spatial Telemetry Stage"]');
     expect(stage).not.toBeNull();
     expect(stage?.getAttribute('data-webgl-active')).toBe('false');
     expect(container.querySelector('[data-testid="spatial-fallback-backdrop"]')).not.toBeNull();
+    expect(stage?.textContent).toContain('Spatial Audit Telemetry');
 
-    // Promotional strings absent from DOM and index.html
+    // Promotional strings, numbered scene buttons, and sample buttons are absent
     const forbiddenStrings = [
       'ZERO API KEYS',
       '100% LOCAL',
@@ -470,6 +465,12 @@ describe('5. UI Component Rendering & Integration', () => {
       'Extracted 100% locally',
       'Best Free EU Audit Engine Prototype',
       'Transform EU audits into amazing 3D clarity',
+      '01 Ribbon',
+      '02 Fluid',
+      '03 Pendulum',
+      '04 Telemetry',
+      'Sample: Vulnerable',
+      'Sample: Secure',
     ];
     const domText = container.textContent ?? '';
     for (const phrase of forbiddenStrings) {
@@ -637,46 +638,69 @@ describe('5. UI Component Rendering & Integration', () => {
     unmount();
   });
 
-  it('supports switching scenes 01-04, toggling dark/light theme, and switching demo presets in <App />', () => {
+  it('renders SiteContextCard with page title, protocol, stack, trackers, and plain-English context', () => {
+    const reportWithContext = makeReport({
+      liveAudit: {
+        targetUrl: 'https://www.lidl.de/',
+        finalUrl: 'https://www.lidl.de/',
+        corsStatus: 'accessible',
+        corsBlocked: false,
+        fetchStrategy: 'public-cors-relay',
+        relayHost: 'api.allorigins.win',
+        summaryMessage: 'Inspected via public CORS relay.',
+        accessibleHeaders: [],
+        corsRestrictedHeaders: [],
+        blockedAssets: [],
+        probedLinks: 0,
+        probedBrokenLinks: 0,
+        corsBlockedLinks: 0,
+        siteContext: {
+          pageTitle: 'Lidl.de — Online Shop',
+          metaDescription: 'Lidl Online Shop',
+          language: 'de',
+          protocol: 'HTTPS',
+          httpStatus: 200,
+          htmlBytes: 12400,
+          detectedStack: ['Next.js', 'OneTrust CMP'],
+          trackingSignals: ['Google Tag Manager'],
+          inlineScriptCount: 2,
+          externalScriptCount: 4,
+          stylesheetCount: 1,
+          formCount: 1,
+          insecureFormCount: 0,
+          iframeCount: 0,
+          internalLinkCount: 12,
+          externalLinkCount: 3,
+          thirdPartyDomains: ['www.googletagmanager.com'],
+          hasMetaCsp: false,
+          hasViewport: true,
+          hasCanonical: true,
+          contextSummary: 'Lidl.de runs over HTTPS with 6 scripts and 1 form.',
+        },
+      },
+    });
+
+    const { container, unmount } = mountComponent(
+      React.createElement(SiteContextCard, { report: reportWithContext }),
+    );
+    expect(container.textContent).toContain('Lidl.de — Online Shop');
+    expect(container.textContent).toContain('HTTPS');
+    expect(container.textContent).toContain('Next.js');
+    expect(container.textContent).toContain('Google Tag Manager');
+    expect(container.textContent).toContain('www.googletagmanager.com');
+    expect(container.textContent).toContain('Lidl.de runs over HTTPS');
+    unmount();
+  });
+
+  it('supports toggling dark/white theme and auditing pasted code in <App />', () => {
     const { container, unmount } = mountComponent(React.createElement(App));
 
-    // Switch through scenes 01 -> 02 -> 03 -> 04 via navbar pills
-    const stage = container.querySelector('[aria-label="Interactive 3D Spatial Audit Stage"]');
-    expect(stage?.getAttribute('data-scene-id')).toBe('01');
-
-    const sceneButtons = Array.from(
-      container.querySelectorAll('.nav-scene-pill'),
-    ) as HTMLButtonElement[];
-    expect(sceneButtons).toHaveLength(4);
-
-    act(() => {
-      sceneButtons[1].click();
-    });
-    expect(stage?.getAttribute('data-scene-id')).toBe('02');
-    expect(stage?.textContent).toContain('GLSL-Simplex-Iridescent');
-
-    act(() => {
-      sceneButtons[2].click();
-    });
-    expect(stage?.getAttribute('data-scene-id')).toBe('03');
-    expect(stage?.textContent).toContain('Matte-PBR-Pendulum-Rig');
-
-    act(() => {
-      sceneButtons[3].click();
-    });
-    expect(stage?.getAttribute('data-scene-id')).toBe('04');
+    const stage = container.querySelector('[aria-label="Interactive 3D Spatial Telemetry Stage"]');
+    expect(stage).not.toBeNull();
     expect(stage?.textContent).toContain('Spatial Audit Telemetry');
+    expect(container.querySelector('.nav-scene-pill')).toBeNull();
 
-    // Also verify Spatial3DStage step buttons cycle back to 01
-    const nextBtn = container.querySelector(
-      'button[aria-label="Next 3D scene"]',
-    ) as HTMLButtonElement;
-    act(() => {
-      nextBtn.click();
-    });
-    expect(stage?.getAttribute('data-scene-id')).toBe('01');
-
-    // Toggle theme dark <-> light
+    // Toggle theme dark <-> light (White)
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
     const themeBtn = container.querySelector(
       'button[aria-label="Switch to light theme"]',
@@ -694,39 +718,47 @@ describe('5. UI Component Rendering & Integration', () => {
     });
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
 
-    // Switch demo presets: initial is Vulnerable -> click Sample: Secure -> click Sample: Vulnerable
-    expect(container.querySelector('[data-mood-state="good"]')).toBeNull();
-
-    const buttons = Array.from(container.querySelectorAll('button')) as HTMLButtonElement[];
-    const secureBtn = buttons.find((b) => b.textContent?.includes('Sample: Secure'));
-    const vulnBtn = buttons.find((b) => b.textContent?.includes('Sample: Vulnerable'));
-    expect(secureBtn).toBeDefined();
-    expect(vulnBtn).toBeDefined();
-
+    // Switch to Paste Code tab and audit clean snippet -> should render MoodReactionBadge good state
+    const tabs = Array.from(container.querySelectorAll('[role="tab"]')) as HTMLButtonElement[];
+    const pasteTab = tabs.find((t) => t.textContent?.includes('Paste Code'));
+    expect(pasteTab).toBeDefined();
     act(() => {
-      secureBtn!.click();
+      pasteTab!.click();
     });
+
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+    const nativeSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value',
+    )?.set;
+    act(() => {
+      nativeSetter?.call(textarea, 'export const ok = true;');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      textarea.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    const runBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Run Security Audit'),
+    );
+    expect(runBtn).toBeDefined();
+    act(() => {
+      runBtn!.click();
+    });
+
     expect(container.querySelector('[data-mood-state="good"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Smiling face"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Thumbs up"]')).not.toBeNull();
     expect(container.textContent).toContain('Zero Vulnerabilities Detected');
 
-    act(() => {
-      vulnBtn!.click();
-    });
-    expect(container.querySelectorAll('.finding-card').length).toBeGreaterThan(0);
-
-    // Direct Spatial3DStage scene 03 check with vulnerable report verifies non-crash
+    // Direct Spatial3DStage check with vulnerable report verifies non-crash
     const vulnReport = runAudit(VULNERABLE_DEMO_FILES, ALL_RULES, 'demo:vulnerable');
     const stageMount = mountComponent(
       React.createElement(Spatial3DStage, {
-        activeSceneId: '03',
-        onSelectScene: () => {},
         report: vulnReport,
         theme: 'light',
       }),
     );
-    expect(stageMount.container.textContent).toContain('Pendulum swing');
+    expect(stageMount.container.textContent).toContain('Spatial Audit Telemetry');
     stageMount.unmount();
 
     expect(consoleErrorSpy).not.toHaveBeenCalled();

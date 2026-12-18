@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
-  "defaultSceneId": "01",
+  "version": "2.0.0",
+  "defaultSceneId": "telemetry",
   "camera": {
     "fov": 42,
     "near": 0.1,
@@ -21,250 +21,80 @@
     },
     "rimLights": [
       {
-        "color": "#ff2e93",
-        "intensity": 3.2,
+        "color": "#38bdf8",
+        "intensity": 2.8,
         "distance": 24,
         "position": [-4, -3, 5]
       },
       {
-        "color": "#38bdf8",
-        "intensity": 2.8,
+        "color": "#818cf8",
+        "intensity": 2.6,
         "distance": 24,
         "position": [5, 4, 4]
       }
     ]
   },
   "ambientBackdrops": {
-    "01": {
-      "dark": "radial-gradient(circle at 12% 16%, rgba(67, 56, 202, 0.34), transparent 40%), radial-gradient(circle at 52% 96%, rgba(236, 72, 153, 0.32), transparent 46%), radial-gradient(circle at 86% 35%, rgba(30, 41, 59, 0.45), transparent 42%), #050507",
-      "light": "radial-gradient(circle at 12% 16%, rgba(99, 102, 241, 0.18), transparent 42%), radial-gradient(circle at 52% 96%, rgba(236, 72, 153, 0.16), transparent 48%), radial-gradient(circle at 86% 35%, rgba(56, 189, 248, 0.14), transparent 44%), #eef2fa"
-    },
-    "02": {
-      "dark": "radial-gradient(circle at 50% 42%, rgba(124, 58, 237, 0.36), transparent 55%), radial-gradient(circle at 85% 15%, rgba(251, 146, 60, 0.16), transparent 36%), radial-gradient(circle at 15% 85%, rgba(56, 189, 248, 0.18), transparent 44%), #180d3a",
-      "light": "radial-gradient(circle at 50% 42%, rgba(139, 92, 246, 0.16), transparent 55%), radial-gradient(circle at 85% 15%, rgba(251, 146, 60, 0.14), transparent 38%), radial-gradient(circle at 15% 85%, rgba(56, 189, 248, 0.16), transparent 44%), #eef2fa"
-    },
-    "03": {
-      "dark": "radial-gradient(circle at 72% 28%, rgba(99, 102, 241, 0.25), transparent 45%), radial-gradient(circle at 22% 76%, rgba(129, 140, 248, 0.22), transparent 48%), #22274a",
-      "light": "radial-gradient(circle at 72% 28%, rgba(99, 102, 241, 0.16), transparent 45%), radial-gradient(circle at 22% 76%, rgba(244, 114, 182, 0.14), transparent 48%), #eef2fa"
-    },
-    "04": {
-      "dark": "radial-gradient(circle at 20% 25%, rgba(168, 85, 247, 0.22), transparent 42%), radial-gradient(circle at 80% 30%, rgba(245, 158, 11, 0.18), transparent 42%), radial-gradient(circle at 50% 85%, rgba(20, 184, 166, 0.20), transparent 48%), #0b101b",
-      "light": "radial-gradient(circle at 20% 25%, rgba(168, 85, 247, 0.14), transparent 42%), radial-gradient(circle at 80% 30%, rgba(245, 158, 11, 0.14), transparent 42%), radial-gradient(circle at 50% 85%, rgba(20, 184, 166, 0.15), transparent 48%), #eef2fa"
-    }
+    "dark": "radial-gradient(circle at 20% 25%, rgba(56, 189, 248, 0.14), transparent 45%), radial-gradient(circle at 80% 30%, rgba(129, 140, 248, 0.12), transparent 45%), radial-gradient(circle at 50% 85%, rgba(20, 184, 166, 0.12), transparent 48%), #0b101b",
+    "light": "radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.09), transparent 45%), radial-gradient(circle at 82% 25%, rgba(99, 102, 241, 0.08), transparent 45%), #f5f7fb"
   },
-  "scenes": {
-    "01": {
-      "id": "01",
-      "label": "01 · Clearcoat Ribbon",
-      "shortLabel": "01 Ribbon",
-      "shaderName": "TorusKnot-Clearcoat-Striped",
-      "progressPercent": 25,
-      "subtitle": "Sculptural clearcoat torus ribbons with procedural stripes",
-      "ribbonParams": {
-        "mainRibbon": {
-          "radius": 1.75,
-          "tube": 0.42,
-          "tubularSegments": 200,
-          "radialSegments": 32,
-          "p": 3,
-          "q": 7,
-          "position": [0, -2.55, 0.5],
-          "color": "#ff3b9a",
-          "stripePrimary": "#ff1e7a",
-          "stripeSecondary": "#140c1f",
-          "metalness": 0.22,
-          "roughness": 0.14,
-          "clearcoat": 1.0,
-          "clearcoatRoughness": 0.08,
-          "repeat": [3, 2]
-        },
-        "accentRibbon": {
-          "radius": 1.05,
-          "tube": 0.24,
-          "tubularSegments": 150,
-          "radialSegments": 24,
-          "p": 2,
-          "q": 5,
-          "position": [-4.3, 2.1, -1.2],
-          "color": "#4f46e5",
-          "stripePrimary": "#3b3bb8",
-          "stripeSecondary": "#090b1c",
-          "metalness": 0.35,
-          "roughness": 0.22,
-          "clearcoat": 0.9,
-          "clearcoatRoughness": 0.12,
-          "repeat": [3, 2]
-        },
-        "darkRibbon": {
-          "radius": 0.95,
-          "tube": 0.23,
-          "tubularSegments": 140,
-          "radialSegments": 24,
-          "p": 2,
-          "q": 5,
-          "position": [4.1, 0.4, -0.8],
-          "color": "#1e212b",
-          "metalness": 0.65,
-          "roughness": 0.18,
-          "clearcoat": 1.0,
-          "clearcoatRoughness": 0.1
-        }
-      }
-    },
-    "02": {
-      "id": "02",
-      "label": "02 · Liquid Shader",
-      "shortLabel": "02 Fluid",
-      "shaderName": "GLSL-Simplex-Iridescent",
-      "progressPercent": 50,
-      "subtitle": "Iridescent GLSL displacement shader reacting to audit mood",
-      "fluidParams": {
-        "radius": 2.1,
-        "detail": 5,
-        "moodColor": "#38bdf8",
-        "accentColor": "#ff5ec4",
-        "deepViolet": [0.20, 0.09, 0.62],
-        "coral": [1.0, 0.52, 0.36],
-        "cyan": [0.18, 0.90, 0.92],
-        "waveSpeed": 1.1,
-        "waveAmplitude": 0.42,
-        "fresnelPower": 2.4,
-        "fresnelIntensity": 0.65
-      }
-    },
-    "03": {
-      "id": "03",
-      "label": "03 · 3D Pendulum",
-      "shortLabel": "03 Pendulum",
-      "shaderName": "Matte-PBR-Pendulum-Rig",
-      "progressPercent": 75,
-      "subtitle": "Architectural wall & swinging pendulum synced to score posture",
-      "pendulumParams": {
-        "arc": {
-          "radius": 1.75,
-          "tube": 0.32,
-          "radialSegments": 24,
-          "tubularSegments": 80,
-          "arc": 4.5553,
-          "color": "#191d3a",
-          "roughness": 0.48,
-          "metalness": 0.15,
-          "position": [2.0, 0.4, -0.4],
-          "rotationZ": -2.042
-        },
-        "peachArc": {
-          "radius": 1.75,
-          "tube": 0.14,
-          "radialSegments": 18,
-          "tubularSegments": 48,
-          "arc": 1.3195,
-          "color": "#f4c7be",
-          "roughness": 0.35,
-          "metalness": 0.05,
-          "position": [2.0, 0.4, -0.1],
-          "rotationZ": 1.0053
-        },
-        "pivotPosition": [2.2, 3.6, 0.4],
-        "cordLength": 3.1,
-        "cordRadius": 0.028,
-        "cordColor": "#ff7b63",
-        "bobRadius": 0.46,
-        "bobColor": "#a5c8ff",
-        "bobRoughness": 0.25,
-        "bobMetalness": 0.1,
-        "bobClearcoat": 0.6,
-        "cone": {
-          "radius": 0.95,
-          "height": 1.85,
-          "radialSegments": 48,
-          "color": "#5c68d6",
-          "roughness": 0.4,
-          "metalness": 0.1,
-          "position": [-2.3, -1.65, -0.4]
-        },
-        "shelf": {
-          "size": [2.7, 0.26, 0.9],
-          "color": "#b6c5ff",
-          "roughness": 0.3,
-          "position": [-1.9, -2.7, -0.2]
-        },
-        "floatingOrb": {
-          "radius": 0.24,
-          "color": "#e2e8f0",
-          "roughness": 0.2,
-          "position": [-0.85, -1.2, 0.4]
-        },
-        "swingSpeed": 1.65
-      }
-    },
-    "04": {
-      "id": "04",
-      "label": "04 · Spatial Telemetry",
-      "shortLabel": "04 Telemetry",
-      "shaderName": "Bokeh-Orbital-Telemetry",
-      "progressPercent": 100,
-      "subtitle": "Bokeh orbital spheres & spatial 3D perspective telemetry card",
-      "bokehParams": {
-        "particleCount": 120,
-        "particleSize": 0.16,
-        "particleOpacity": 0.85,
-        "palette": ["#fbbf24", "#2dd4bf", "#e879f9", "#38bdf8"],
-        "spread": [14, 8, 5],
-        "zOffset": -1.5,
-        "satellites": [
-          { "radius": 0.22, "color": "#f59e0b", "position": [5.2, -1.8, -0.5] },
-          { "radius": 0.27, "color": "#e879f9", "position": [-5.1, 2.2, -0.5] },
-          { "radius": 0.32, "color": "#2dd4bf", "position": [-4.4, 0.2, -0.5] }
-        ],
-        "perspective": 1500,
-        "baseRotateY": -6,
-        "baseRotateX": 3,
-        "tiltScaleY": 10,
-        "tiltScaleX": 7,
-        "floatZ": 34
-      }
+  "telemetry": {
+    "id": "telemetry",
+    "label": "Spatial Telemetry",
+    "shaderName": "Bokeh-Orbital-Telemetry",
+    "subtitle": "Live security posture, scope, and website context",
+    "bokehParams": {
+      "particleCount": 120,
+      "particleSize": 0.16,
+      "particleOpacity": 0.85,
+      "palette": ["#fbbf24", "#2dd4bf", "#818cf8", "#38bdf8"],
+      "spread": [14, 8, 5],
+      "zOffset": -1.5,
+      "satellites": [
+        { "radius": 0.22, "color": "#f59e0b", "position": [5.2, -1.8, -0.5] },
+        { "radius": 0.27, "color": "#818cf8", "position": [-5.1, 2.2, -0.5] },
+        { "radius": 0.32, "color": "#2dd4bf", "position": [-4.4, 0.2, -0.5] }
+      ],
+      "perspective": 1500,
+      "baseRotateY": -5,
+      "baseRotateX": 2.5,
+      "tiltScaleY": 9,
+      "tiltScaleX": 6,
+      "floatZ": 30
     }
   },
   "moods": {
     "idle": {
-      "primaryHex": "#38bdf8",
-      "accentHex": "#818cf8",
-      "ribbonTintHex": "#ff3b9a",
-      "badgeBg": "rgba(56, 189, 248, 0.16)",
-      "badgeText": "#38bdf8",
-      "progressGradient": "linear-gradient(90deg, #38bdf8, #818cf8)",
-      "motionMultiplier": 0.85,
-      "pendulumAmplitude": 0.2
+      "primaryHex": "#0284c7",
+      "accentHex": "#6366f1",
+      "badgeBg": "rgba(2, 132, 199, 0.14)",
+      "badgeText": "#0284c7",
+      "progressGradient": "linear-gradient(90deg, #0284c7, #6366f1)",
+      "motionMultiplier": 0.85
     },
     "good": {
       "primaryHex": "#10b981",
       "accentHex": "#38bdf8",
-      "ribbonTintHex": "#ff3b9a",
-      "badgeBg": "rgba(16, 185, 129, 0.18)",
+      "badgeBg": "rgba(16, 185, 129, 0.16)",
       "badgeText": "#10b981",
       "progressGradient": "linear-gradient(90deg, #10b981, #22d3ee)",
-      "motionMultiplier": 1.0,
-      "pendulumAmplitude": 0.24
+      "motionMultiplier": 1.0
     },
     "middle": {
       "primaryHex": "#f59e0b",
       "accentHex": "#f97316",
-      "ribbonTintHex": "#f59e0b",
-      "badgeBg": "rgba(245, 158, 11, 0.18)",
+      "badgeBg": "rgba(245, 158, 11, 0.16)",
       "badgeText": "#f59e0b",
       "progressGradient": "linear-gradient(90deg, #f59e0b, #fb923c)",
-      "motionMultiplier": 1.25,
-      "pendulumAmplitude": 0.36
+      "motionMultiplier": 1.2
     },
     "bad": {
       "primaryHex": "#f43f5e",
       "accentHex": "#ef4444",
-      "ribbonTintHex": "#f43f5e",
-      "badgeBg": "rgba(244, 63, 94, 0.20)",
+      "badgeBg": "rgba(244, 63, 94, 0.18)",
       "badgeText": "#f43f5e",
       "progressGradient": "linear-gradient(90deg, #f43f5e, #ef4444)",
-      "motionMultiplier": 1.55,
-      "pendulumAmplitude": 0.52
+      "motionMultiplier": 1.45
     }
   }
 }

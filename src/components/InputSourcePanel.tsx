@@ -7,20 +7,15 @@ import {
   Globe,
   Info,
   Play,
-  ShieldAlert,
-  ShieldCheck,
   AlertCircle,
   Loader2,
 } from 'lucide-react';
-import type { ScannedFile } from '../types/audit';
-import { SECURE_DEMO_FILES, VULNERABLE_DEMO_FILES } from './SamplePresets';
 
-type InputMode = 'paste' | 'upload' | 'github' | 'live-url';
+type InputMode = 'live-url' | 'paste' | 'upload' | 'github';
 
 interface InputSourcePanelProps {
   isScanning: boolean;
   errorMessage: string | null;
-  onAuditFiles: (files: ScannedFile[], sourceLabel: string) => void;
   onAuditZip: (file: File) => Promise<void>;
   onAuditFolder: (files: FileList) => Promise<void>;
   onAuditPasted: (code: string, filename: string) => void;
@@ -50,14 +45,13 @@ app.post('/api/checkout', async (req, res) => {
 export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
   isScanning,
   errorMessage,
-  onAuditFiles,
   onAuditZip,
   onAuditFolder,
   onAuditPasted,
   onAuditGitHub,
   onAuditLiveUrl,
 }) => {
-  const [mode, setMode] = useState<InputMode>('paste');
+  const [mode, setMode] = useState<InputMode>('live-url');
   const [language, setLanguage] = useState('ts');
   const [filename, setFilename] = useState('src/handler.ts');
   const [pastedCode, setPastedCode] = useState(DEFAULT_PASTE_SNIPPET);
@@ -94,6 +88,16 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={mode === 'live-url'}
+            className={`mode-tab ${mode === 'live-url' ? 'active' : ''}`}
+            onClick={() => setMode('live-url')}
+          >
+            <Globe size={15} />
+            Live Website URL
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={mode === 'paste'}
             className={`mode-tab ${mode === 'paste' ? 'active' : ''}`}
             onClick={() => setMode('paste')}
@@ -121,39 +125,50 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             <Github size={15} />
             Public GitHub Repo
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'live-url'}
-            className={`mode-tab ${mode === 'live-url' ? 'active' : ''}`}
-            onClick={() => setMode('live-url')}
-          >
-            <Globe size={15} />
-            Live Website URL
-          </button>
-        </div>
-
-        <div className="demo-presets">
-          <button
-            type="button"
-            className="btn btn-danger-outline"
-            disabled={isScanning}
-            onClick={() => onAuditFiles(VULNERABLE_DEMO_FILES, 'demo:vulnerable-ai-app')}
-          >
-            <ShieldAlert size={15} />
-            Sample: Vulnerable
-          </button>
-          <button
-            type="button"
-            className="btn btn-success-outline"
-            disabled={isScanning}
-            onClick={() => onAuditFiles(SECURE_DEMO_FILES, 'demo:eu-compliant-secure-app')}
-          >
-            <ShieldCheck size={15} />
-            Sample: Secure
-          </button>
         </div>
       </div>
+
+      {mode === 'live-url' && (
+        <div className="live-url-panel">
+          <form
+            className="form-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (liveUrl.trim()) {
+                void onAuditLiveUrl(liveUrl.trim());
+              }
+            }}
+          >
+            <input
+              type="text"
+              className="field-input mono"
+              aria-label="Live Website URL"
+              style={{ flex: 1, minWidth: '260px' }}
+              value={liveUrl}
+              onChange={(e) => setLiveUrl(e.target.value)}
+              placeholder="https://www.lidl.de or https://www.bewerbung.de or GitHub URL"
+            />
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={isScanning || !liveUrl.trim()}
+            >
+              {isScanning ? <Loader2 size={15} className="spin" /> : <Globe size={15} />}
+              {isScanning ? 'Auditing Live URL...' : 'Audit Live URL'}
+            </button>
+          </form>
+
+          <div className="live-url-note">
+            <Info size={16} className="live-url-note-icon" />
+            <div>
+              <strong>Live Website &amp; Context Audit:</strong>{' '}
+              Inspects the website directly first and automatically falls back to a public CORS
+              relay when a site blocks browser cross-origin reads, extracting HTML, scripts,
+              tech stack, trackers, links, and plain-English context.
+            </div>
+          </div>
+        </div>
+      )}
 
       {mode === 'paste' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -316,52 +331,6 @@ export const InputSourcePanel: React.FC<InputSourcePanelProps> = ({
             {isScanning ? 'Fetching Repo...' : 'Fetch & Audit Repo'}
           </button>
         </form>
-      )}
-
-      {mode === 'live-url' && (
-        <div className="live-url-panel">
-          <form
-            className="form-row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (liveUrl.trim()) {
-                void onAuditLiveUrl(liveUrl.trim());
-              }
-            }}
-          >
-            <input
-              type="text"
-              className="field-input mono"
-              aria-label="Live Website URL"
-              style={{ flex: 1, minWidth: '260px' }}
-              value={liveUrl}
-              onChange={(e) => setLiveUrl(e.target.value)}
-              placeholder="https://example.com"
-            />
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={isScanning || !liveUrl.trim()}
-            >
-              {isScanning ? <Loader2 size={15} className="spin" /> : <Globe size={15} />}
-              {isScanning ? 'Inspecting Live URL...' : 'Audit Live URL'}
-            </button>
-          </form>
-
-          <div className="live-url-note">
-            <Info size={16} className="live-url-note-icon" />
-            <div>
-              <strong>Direct Browser Inspection (CORS Applies):</strong>{' '}
-              Requests run directly from your browser via unauthenticated <code>fetch()</code>.
-              Accessible HTML, CORS-readable scripts/stylesheets, exposed security headers, and
-              same-origin links are audited locally. When browser CORS (
-              <code>Access-Control-Allow-Origin</code> /{' '}
-              <code>Access-Control-Expose-Headers</code>) restricts deeper HTML, script, asset, or
-              header inspection, the report explicitly detects and displays those limitations
-              instead of failing silently.
-            </div>
-          </div>
-        </div>
       )}
 
       {errorMessage && (

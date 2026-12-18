@@ -2,7 +2,9 @@ import type {
   LiveAuditMetadata,
   LiveBrokenLinkDetail,
   LiveCorsStatus,
+  LiveFetchStrategy,
   LiveHeaderInspection,
+  LiveSiteContext,
   ScannedFile,
 } from '../types/audit';
 import { extractHtmlAssetUrls, extractHtmlLinks } from './astParser';
@@ -13,6 +15,7 @@ export interface LiveUrlLoaderOptions {
   maxAssets?: number;
   maxLinkProbes?: number;
   maxAssetBytes?: number;
+  enableCorsRelayFallback?: boolean;
 }
 
 export interface LiveUrlLoadResult {
@@ -21,10 +24,12 @@ export interface LiveUrlLoadResult {
   liveAudit: LiveAuditMetadata;
 }
 
-const DEFAULT_TIMEOUT_MS = 8000;
+const DEFAULT_TIMEOUT_MS = 10000;
 const DEFAULT_MAX_ASSETS = 10;
 const DEFAULT_MAX_LINK_PROBES = 12;
 const DEFAULT_MAX_ASSET_BYTES = 500_000;
+const MAX_PRIMARY_TEXT_CHARS = 1_500_000;
+const RELAY_HOST = 'api.allorigins.win';
 
 const INSPECTED_RESPONSE_HEADERS: Array<{ headerKey: string; label: string }> = [
   { headerKey: 'content-security-policy', label: 'Content-Security-Policy' },
@@ -71,6 +76,40 @@ function normalizeLiveUrl(rawUrl: string): URL {
   }
 
   return parsed;
+}
+
+function resolveGitHubBlobToRaw(parsedUrl: URL): { rawUrl: string; filePath: string } | null {
+  if (parsedUrl.hostname !== 'github.com' && parsedUrl.hostname !== 'www.github.com') {
+    return null;
+  }
+  const segments = parsedUrl.pathname.split('/').filter(Boolean);
+  // /<owner>/<repo>/blob/<branch>/<path...>
+  if (segments.length >= 5 && segments[2] === 'blob') {
+    const [owner, repo, , branch, ...rest] = segments;
+    const filePath = rest.join('/');
+    return {
+      rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`,
+      filePath,
+    };
+  }
+  return null;
+}
+
+function detectLanguageFromPath(filePath: string): ScannedFile['language'] {
+  const lower = filePath.toLowerCase();
+  const baseName = lower.split('/').pop() ?? lower;
+  if (baseName === '.env' || baseName.startsWith('.env.') || lower.endsWith('.env')) {
+    return 'env';
+  }
+  if (lower.endsWith('.tsx')) return 'tsx';
+  if (lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts')) return 'ts';
+  if (lower.endsWith('.jsx')) return 'jsx';
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) return 'js';
+  if (lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.xhtml')) return 'html';
+  if (lower.endsWith('.css') || lower.endsWith('.scss')) return 'css';
+  if (lower.endsWith('.json') || lower.endsWith('.jsonc')) return 'json';
+  if (lower.endsWith('.sql')) return 'sql';
+  return 'other';
 }
 
 function isAbortError(err: unknown): boolean {
@@ -324,10 +363,297 @@ async function runNoCorsProbe(
   }
 }
 
+interface RelayFetchPayload {
+  body: string;
+  finalUrl: string;
+  httpStatus: number | null;
+  contentType: string | null;
+}
+
+async function fetchViaPublicCorsRelay(
+  fetchFn: typeof fetch,
+  targetUrl: string,
+  timeoutMs: number,
+): Promise<RelayFetchPayload | null> {
+  // Attempt 1: AllOrigins raw endpoint
+  try {
+    const rawEndpoint = `https://${RELAY_HOST}/raw?url=${encodeURIComponent(targetUrl)}`;
+    const rawRes = await fetchWithTimeout(
+      fetchFn,
+      rawEndpoint,
+      {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+      },
+      timeoutMs,
+    );
+    if (rawRes.ok && rawRes.type !== 'opaque') {
+      const text = await rawRes.text();
+      if (text && text.trim().length > 0) {
+        return {
+          body: text,
+          finalUrl: targetUrl,
+          httpStatus: rawRes.status,
+          contentType: rawRes.headers.get('content-type'),
+        };
+      }
+    }
+  } catch {
+    // Fall through to JSON envelope endpoint
+  }
+
+  // Attempt 2: AllOrigins JSON envelope endpoint
+  try {
+    const getEndpoint = `https://${RELAY_HOST}/get?url=${encodeURIComponent(targetUrl)}`;
+    const getRes = await fetchWithTimeout(
+      fetchFn,
+      getEndpoint,
+      {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+      },
+      timeoutMs,
+    );
+    if (getRes.ok && getRes.type !== 'opaque') {
+      const payload = (await getRes.json()) as {
+        contents?: unknown;
+        status?: {
+          url?: unknown;
+          content_type?: unknown;
+          http_code?: unknown;
+        };
+      };
+      if (typeof payload?.contents === 'string' && payload.contents.trim().length > 0) {
+        const finalUrl =
+          typeof payload.status?.url === 'string' && payload.status.url.trim()
+            ? payload.status.url
+            : targetUrl;
+        const contentType =
+          typeof payload.status?.content_type === 'string' ? payload.status.content_type : null;
+        const httpStatus =
+          typeof payload.status?.http_code === 'number' ? payload.status.http_code : 200;
+        return {
+          body: payload.contents,
+          finalUrl,
+          httpStatus,
+          contentType,
+        };
+      }
+    }
+  } catch {
+    // Relay unavailable
+  }
+
+  return null;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function extractLiveSiteContext(
+  html: string,
+  finalUrl: URL,
+  httpStatus: number | null,
+  fetchStrategy: LiveFetchStrategy,
+): LiveSiteContext {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const pageTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).slice(0, 160) || null : null;
+
+  const metaDescMatch =
+    html.match(/<meta\s+[^>]*name\s*=\s*["']description["'][^>]*content\s*=\s*["']([^"']*)["']/i) ??
+    html.match(/<meta\s+[^>]*content\s*=\s*["']([^"']*)["'][^>]*name\s*=\s*["']description["']/i);
+  const metaDescription = metaDescMatch
+    ? decodeHtmlEntities(metaDescMatch[1]).slice(0, 260) || null
+    : null;
+
+  const langMatch = html.match(/<html[^>]*\blang\s*=\s*["']([^"']+)["']/i);
+  const language = langMatch ? langMatch[1].trim().slice(0, 24) : null;
+
+  const hasMetaCsp = /<meta\s+[^>]*http-equiv\s*=\s*["']Content-Security-Policy["']/i.test(html);
+  const hasViewport = /<meta\s+[^>]*name\s*=\s*["']viewport["']/i.test(html);
+  const hasCanonical = /<link\s+[^>]*rel\s*=\s*["']canonical["']/i.test(html);
+
+  const scriptTags = html.match(/<script\b[^>]*>/gi) ?? [];
+  let inlineScriptCount = 0;
+  let externalScriptCount = 0;
+  for (const tag of scriptTags) {
+    if (/\bsrc\s*=/i.test(tag)) {
+      externalScriptCount++;
+    } else {
+      inlineScriptCount++;
+    }
+  }
+
+  const stylesheetCount = (
+    html.match(/<link\b[^>]*rel\s*=\s*["'][^"']*stylesheet[^"']*["'][^>]*>/gi) ?? []
+  ).length;
+  const iframeCount = (html.match(/<iframe\b[^>]*>/gi) ?? []).length;
+
+  const formTags = html.match(/<form\b[^>]*>/gi) ?? [];
+  const formCount = formTags.length;
+  let insecureFormCount = 0;
+  for (const tag of formTags) {
+    const actionMatch = tag.match(/\baction\s*=\s*["']([^"']*)["']/i);
+    if (actionMatch && /^http:\/\//i.test(actionMatch[1].trim())) {
+      insecureFormCount++;
+    }
+  }
+
+  const thirdPartyDomainSet = new Set<string>();
+  const recordExternalHost = (rawRef: string) => {
+    const trimmed = rawRef.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('#') ||
+      trimmed.startsWith('data:') ||
+      trimmed.startsWith('blob:') ||
+      trimmed.startsWith('javascript:') ||
+      trimmed.startsWith('mailto:') ||
+      trimmed.startsWith('tel:')
+    ) {
+      return;
+    }
+    try {
+      const resolved = new URL(trimmed, finalUrl);
+      if (
+        (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
+        resolved.hostname &&
+        resolved.hostname !== finalUrl.hostname
+      ) {
+        thirdPartyDomainSet.add(resolved.hostname);
+      }
+    } catch {
+      // Ignore malformed href/src
+    }
+  };
+
+  let internalLinkCount = 0;
+  let externalLinkCount = 0;
+  for (const link of extractHtmlLinks(html)) {
+    const raw = link.url.trim();
+    if (!raw || raw.startsWith('#') || raw.startsWith('javascript:')) continue;
+    try {
+      const resolved = new URL(raw, finalUrl);
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') continue;
+      if (resolved.origin === finalUrl.origin) {
+        internalLinkCount++;
+      } else {
+        externalLinkCount++;
+        thirdPartyDomainSet.add(resolved.hostname);
+      }
+    } catch {
+      // Ignore malformed URL
+    }
+  }
+
+  for (const asset of extractHtmlAssetUrls(html)) {
+    recordExternalHost(asset.url);
+  }
+
+  const thirdPartyDomains = Array.from(thirdPartyDomainSet).slice(0, 25);
+
+  const stackSignatures: Array<{ label: string; pattern: RegExp }> = [
+    { label: 'Next.js', pattern: /__NEXT_DATA__|_next\/static|id=["']__next["']/i },
+    { label: 'React', pattern: /data-reactroot|react-dom|__REACT_DEVTOOLS/i },
+    { label: 'Nuxt.js', pattern: /__NUXT__|_nuxt\//i },
+    { label: 'Vue.js', pattern: /data-v-[0-9a-f]{4,}|vue(?:\.runtime)?(?:\.min)?\.js/i },
+    { label: 'Angular', pattern: /ng-version=|ng-app=/i },
+    { label: 'Svelte', pattern: /__sveltekit|svelte-[a-z0-9]+/i },
+    { label: 'WordPress', pattern: /wp-content\/|wp-includes\/|name=["']generator["'][^>]*WordPress/i },
+    { label: 'Shopify', pattern: /cdn\.shopify\.com|Shopify\.theme/i },
+    { label: 'Tailwind CSS', pattern: /tailwindcss|class=["'][^"']*(?:bg-slate-|text-slate-|rounded-2xl|backdrop-blur)/i },
+    { label: 'Bootstrap', pattern: /bootstrap(?:\.min)?\.(?:css|js)/i },
+    { label: 'jQuery', pattern: /jquery(?:-[0-9.]+)?(?:\.min)?\.js/i },
+    { label: 'Stripe', pattern: /js\.stripe\.com/i },
+    { label: 'PayPal', pattern: /paypal\.com\/sdk/i },
+    { label: 'Cloudflare', pattern: /challenges\.cloudflare\.com|cdn-cgi\//i },
+    { label: 'OneTrust CMP', pattern: /onetrust|optanon/i },
+    { label: 'Cookiebot CMP', pattern: /consent\.cookiebot\.com/i },
+    { label: 'Usercentrics CMP', pattern: /usercentrics\.eu/i },
+  ];
+
+  const detectedStack = stackSignatures
+    .filter((sig) => sig.pattern.test(html))
+    .map((sig) => sig.label);
+
+  const trackerSignatures: Array<{ label: string; pattern: RegExp }> = [
+    { label: 'Google Tag Manager', pattern: /googletagmanager\.com\/gtm\.js/i },
+    { label: 'Google Analytics', pattern: /google-analytics\.com|googletagmanager\.com\/gtag/i },
+    { label: 'Meta Pixel', pattern: /connect\.facebook\.net|fbq\s*\(/i },
+    { label: 'TikTok Pixel', pattern: /analytics\.tiktok\.com/i },
+    { label: 'LinkedIn Insight', pattern: /snap\.licdn\.com/i },
+    { label: 'Hotjar', pattern: /static\.hotjar\.com/i },
+    { label: 'Matomo', pattern: /matomo\.js|piwik\.js/i },
+    { label: 'DoubleClick / Google Ads', pattern: /doubleclick\.net|googleadservices\.com/i },
+  ];
+
+  const trackingSignals = trackerSignatures
+    .filter((sig) => sig.pattern.test(html))
+    .map((sig) => sig.label);
+
+  const protocol: 'HTTPS' | 'HTTP' = finalUrl.protocol === 'https:' ? 'HTTPS' : 'HTTP';
+  const strategyText =
+    fetchStrategy === 'public-cors-relay'
+      ? 'Fetched via zero-API public CORS relay after the site blocked direct browser cross-origin reads.'
+      : fetchStrategy === 'github-raw'
+        ? 'Fetched raw source directly from GitHub.'
+        : 'Fetched directly from the browser.';
+
+  const stackNote =
+    detectedStack.length > 0
+      ? `Detected technologies: ${detectedStack.slice(0, 5).join(', ')}.`
+      : 'No common frontend framework signatures were exposed in the initial HTML.';
+
+  const trackerNote =
+    trackingSignals.length > 0
+      ? `Found ${trackingSignals.length} tracking/analytics integration${trackingSignals.length === 1 ? '' : 's'} (${trackingSignals.join(', ')}), which require GDPR opt-in consent before firing.`
+      : 'No obvious third-party ad/analytics tracker tags were found in the initial HTML.';
+
+  const contextSummary = `${pageTitle ? `"${pageTitle}" (${finalUrl.hostname})` : finalUrl.hostname} runs over ${protocol} with ${externalScriptCount + inlineScriptCount} script tags, ${formCount} form${formCount === 1 ? '' : 's'}, and ${thirdPartyDomains.length} external domain${thirdPartyDomains.length === 1 ? '' : 's'}. ${strategyText} ${stackNote} ${trackerNote}`;
+
+  return {
+    pageTitle,
+    metaDescription,
+    language,
+    protocol,
+    httpStatus,
+    htmlBytes: html.length,
+    detectedStack,
+    trackingSignals,
+    inlineScriptCount,
+    externalScriptCount,
+    stylesheetCount,
+    formCount,
+    insecureFormCount,
+    iframeCount,
+    internalLinkCount,
+    externalLinkCount,
+    thirdPartyDomains,
+    hasMetaCsp,
+    hasViewport,
+    hasCanonical,
+    contextSummary,
+  };
+}
+
 /**
- * Deterministically inspects a live website URL using browser `fetch` (zero AI, zero API keys,
- * zero external proxies). Captures accessible HTML, scripts, stylesheets, response headers,
- * and same-origin link status while explicitly reporting browser CORS or network restrictions.
+ * Deterministically inspects a live website URL (or GitHub file blob URL) using browser `fetch`
+ * (zero AI, zero API keys). Falls back to a zero-API public CORS relay when a live website blocks
+ * direct browser cross-origin reads, and captures accessible HTML, scripts, stylesheets, response
+ * headers, rich website context, and link status.
  */
 export async function loadFromLiveUrl(
   rawUrl: string,
@@ -342,12 +668,28 @@ export async function loadFromLiveUrl(
   const maxAssets = options.maxAssets ?? DEFAULT_MAX_ASSETS;
   const maxLinkProbes = options.maxLinkProbes ?? DEFAULT_MAX_LINK_PROBES;
   const maxAssetBytes = options.maxAssetBytes ?? DEFAULT_MAX_ASSET_BYTES;
+  const enableCorsRelayFallback = options.enableCorsRelayFallback ?? true;
 
-  let primaryRes: Response;
+  // Auto-resolve GitHub /blob/ file URLs directly to CORS-friendly raw.githubusercontent.com
+  const githubRaw = resolveGitHubBlobToRaw(parsedUrl);
+  const effectiveFetchUrl = githubRaw ? githubRaw.rawUrl : normalizedUrl;
+
+  let fetchStrategy: LiveFetchStrategy = githubRaw ? 'github-raw' : 'direct';
+  let relayHost: string | undefined;
+  let primaryText = '';
+  let finalUrlString = effectiveFetchUrl;
+  let rawContentType: string | null = null;
+  let primaryStatus: number | null = null;
+  let accessibleHeaders: LiveHeaderInspection[] = [];
+  let corsRestrictedHeaders: string[] = [];
+
+  let directBlockedOrFailed = false;
+  let primaryTimedOut = false;
+
   try {
-    primaryRes = await fetchWithTimeout(
+    const primaryRes = await fetchWithTimeout(
       fetchFn,
-      normalizedUrl,
+      effectiveFetchUrl,
       {
         method: 'GET',
         mode: 'cors',
@@ -356,58 +698,55 @@ export async function loadFromLiveUrl(
       },
       timeoutMs,
     );
+
+    if (primaryRes.type === 'opaque') {
+      directBlockedOrFailed = true;
+    } else {
+      finalUrlString = primaryRes.url || effectiveFetchUrl;
+      rawContentType = primaryRes.headers.get('content-type');
+      primaryStatus = primaryRes.status;
+      const headerResult = inspectResponseHeaders(primaryRes.headers);
+      accessibleHeaders = headerResult.accessibleHeaders;
+      corsRestrictedHeaders = headerResult.corsRestrictedHeaders;
+
+      const contentKind = classifyContentType(rawContentType);
+      if (contentKind.kind === 'binary') {
+        return {
+          files: [],
+          sourceLabel,
+          liveAudit: {
+            targetUrl: normalizedUrl,
+            finalUrl: finalUrlString,
+            corsStatus: 'accessible',
+            corsBlocked: false,
+            fetchStrategy,
+            summaryMessage: `Fetched ${finalUrlString} (HTTP ${primaryRes.status}), which returned non-HTML binary content (${rawContentType || 'binary'}); binary payloads were skipped.`,
+            accessibleHeaders,
+            corsRestrictedHeaders,
+            blockedAssets: [],
+            probedLinks: 0,
+            probedBrokenLinks: 0,
+            corsBlockedLinks: 0,
+            probedBrokenLinkDetails: [],
+          },
+        };
+      }
+
+      const contentLengthHeader = primaryRes.headers.get('content-length');
+      const declaredBytes = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+      if (!Number.isFinite(declaredBytes) || declaredBytes <= 2_500_000) {
+        primaryText = await primaryRes.text();
+      }
+    }
   } catch (primaryErr) {
     if (isAbortError(primaryErr)) {
-      return {
-        files: [],
-        sourceLabel,
-        liveAudit: {
-          targetUrl: normalizedUrl,
-          finalUrl: normalizedUrl,
-          corsStatus: 'network-error',
-          corsBlocked: true,
-          summaryMessage: `Request to ${normalizedUrl} timed out after ${timeoutMs} ms. The target server may be unreachable or slow to respond.`,
-          accessibleHeaders: [],
-          corsRestrictedHeaders: [],
-          blockedAssets: [],
-          probedLinks: 0,
-          probedBrokenLinks: 0,
-          corsBlockedLinks: 0,
-          probedBrokenLinkDetails: [],
-        },
-      };
+      primaryTimedOut = true;
+    } else {
+      directBlockedOrFailed = true;
     }
+  }
 
-    const probe = await runNoCorsProbe(fetchFn, normalizedUrl, timeoutMs);
-    if (probe.reachable && probe.opaque) {
-      return {
-        files: [],
-        sourceLabel,
-        liveAudit: {
-          targetUrl: normalizedUrl,
-          finalUrl: normalizedUrl,
-          corsStatus: 'cors-blocked',
-          corsBlocked: true,
-          summaryMessage: `The server at ${normalizedUrl} responded, but browser CORS (missing Access-Control-Allow-Origin) blocked client-side reading of HTML, scripts, and security headers. Upload a local folder, .zip, or GitHub repo for full deterministic auditing.`,
-          accessibleHeaders: CORS_BLOCKED_RESTRICTED_HEADERS.map((name) => ({
-            name,
-            value: null,
-            status: name === 'Set-Cookie' ? 'cors-hidden' : 'missing-or-cors-hidden',
-          })),
-          corsRestrictedHeaders: [...CORS_BLOCKED_RESTRICTED_HEADERS],
-          blockedAssets: [],
-          probedLinks: 0,
-          probedBrokenLinks: 0,
-          corsBlockedLinks: 0,
-          probedBrokenLinkDetails: [],
-        },
-      };
-    }
-
-    const mixedHint =
-      parsedUrl.protocol === 'http:'
-        ? ' This may also be caused by mixed-content blocking of http:// from an https:// origin.'
-        : '';
+  if (primaryTimedOut) {
     return {
       files: [],
       sourceLabel,
@@ -416,9 +755,7 @@ export async function loadFromLiveUrl(
         finalUrl: normalizedUrl,
         corsStatus: 'network-error',
         corsBlocked: true,
-        summaryMessage: probe.timedOut
-          ? `Request to ${normalizedUrl} timed out after ${timeoutMs} ms while probing reachability.`
-          : `Unable to reach ${normalizedUrl} due to a network, DNS, TLS, or timeout error.${mixedHint}`,
+        summaryMessage: `Request to ${normalizedUrl} timed out after ${timeoutMs} ms. The target server may be unreachable or slow to respond.`,
         accessibleHeaders: [],
         corsRestrictedHeaders: [],
         blockedAssets: [],
@@ -430,33 +767,75 @@ export async function loadFromLiveUrl(
     };
   }
 
-  // Handle opaque response returned directly without throwing
-  if (primaryRes.type === 'opaque') {
-    return {
-      files: [],
-      sourceLabel,
-      liveAudit: {
-        targetUrl: normalizedUrl,
-        finalUrl: primaryRes.url || normalizedUrl,
-        corsStatus: 'cors-blocked',
-        corsBlocked: true,
-        summaryMessage: `The server at ${normalizedUrl} returned an opaque response; browser CORS blocked client-side reading of HTML, scripts, and security headers.`,
-        accessibleHeaders: CORS_BLOCKED_RESTRICTED_HEADERS.map((name) => ({
-          name,
-          value: null,
-          status: name === 'Set-Cookie' ? 'cors-hidden' : 'missing-or-cors-hidden',
-        })),
-        corsRestrictedHeaders: [...CORS_BLOCKED_RESTRICTED_HEADERS],
-        blockedAssets: [],
-        probedLinks: 0,
-        probedBrokenLinks: 0,
-        corsBlockedLinks: 0,
-        probedBrokenLinkDetails: [],
-      },
-    };
+  if (directBlockedOrFailed) {
+    if (enableCorsRelayFallback && !githubRaw) {
+      const relayResult = await fetchViaPublicCorsRelay(fetchFn, normalizedUrl, timeoutMs);
+      if (relayResult) {
+        fetchStrategy = 'public-cors-relay';
+        relayHost = RELAY_HOST;
+        primaryText = relayResult.body;
+        finalUrlString = relayResult.finalUrl || normalizedUrl;
+        primaryStatus = relayResult.httpStatus;
+        rawContentType = relayResult.contentType ?? 'text/html';
+        accessibleHeaders = [];
+        corsRestrictedHeaders = [...CORS_BLOCKED_RESTRICTED_HEADERS];
+      }
+    }
+
+    if (fetchStrategy !== 'public-cors-relay') {
+      const probe = await runNoCorsProbe(fetchFn, normalizedUrl, timeoutMs);
+      if (probe.reachable && probe.opaque) {
+        return {
+          files: [],
+          sourceLabel,
+          liveAudit: {
+            targetUrl: normalizedUrl,
+            finalUrl: normalizedUrl,
+            corsStatus: 'cors-blocked',
+            corsBlocked: true,
+            summaryMessage: `The server at ${normalizedUrl} responded, but browser CORS (missing Access-Control-Allow-Origin) blocked client-side reading of HTML, scripts, and security headers. Upload a local folder, .zip, or GitHub repo for full deterministic auditing.`,
+            accessibleHeaders: CORS_BLOCKED_RESTRICTED_HEADERS.map((name) => ({
+              name,
+              value: null,
+              status: name === 'Set-Cookie' ? 'cors-hidden' : 'missing-or-cors-hidden',
+            })),
+            corsRestrictedHeaders: [...CORS_BLOCKED_RESTRICTED_HEADERS],
+            blockedAssets: [],
+            probedLinks: 0,
+            probedBrokenLinks: 0,
+            corsBlockedLinks: 0,
+            probedBrokenLinkDetails: [],
+          },
+        };
+      }
+
+      const mixedHint =
+        parsedUrl.protocol === 'http:'
+          ? ' This may also be caused by mixed-content blocking of http:// from an https:// origin.'
+          : '';
+      return {
+        files: [],
+        sourceLabel,
+        liveAudit: {
+          targetUrl: normalizedUrl,
+          finalUrl: normalizedUrl,
+          corsStatus: 'network-error',
+          corsBlocked: true,
+          summaryMessage: probe.timedOut
+            ? `Request to ${normalizedUrl} timed out after ${timeoutMs} ms while probing reachability.`
+            : `Unable to reach ${normalizedUrl} due to a network, DNS, TLS, or timeout error.${mixedHint}`,
+          accessibleHeaders: [],
+          corsRestrictedHeaders: [],
+          blockedAssets: [],
+          probedLinks: 0,
+          probedBrokenLinks: 0,
+          corsBlockedLinks: 0,
+          probedBrokenLinkDetails: [],
+        },
+      };
+    }
   }
 
-  const finalUrlString = primaryRes.url || normalizedUrl;
   let finalParsedUrl = parsedUrl;
   try {
     finalParsedUrl = new URL(finalUrlString);
@@ -464,10 +843,9 @@ export async function loadFromLiveUrl(
     finalParsedUrl = parsedUrl;
   }
 
-  const { accessibleHeaders, corsRestrictedHeaders } = inspectResponseHeaders(primaryRes.headers);
-
-  const rawContentType = primaryRes.headers.get('content-type');
-  const contentKind = classifyContentType(rawContentType);
+  const contentKind = githubRaw
+    ? { kind: 'other' as const, language: detectLanguageFromPath(githubRaw.filePath) }
+    : classifyContentType(rawContentType);
 
   const files: ScannedFile[] = [];
   const usedPaths = new Set<string>();
@@ -477,44 +855,30 @@ export async function loadFromLiveUrl(
   let probedBrokenLinks = 0;
   let corsBlockedLinks = 0;
 
-  if (contentKind.kind === 'binary') {
-    return {
-      files: [],
-      sourceLabel,
-      liveAudit: {
-        targetUrl: normalizedUrl,
-        finalUrl: finalUrlString,
-        corsStatus: 'accessible',
-        corsBlocked: false,
-        summaryMessage: `Fetched ${finalUrlString} (HTTP ${primaryRes.status}), which returned non-HTML binary content (${rawContentType || 'binary'}); binary payloads were skipped.`,
-        accessibleHeaders,
-        corsRestrictedHeaders,
-        blockedAssets: [],
-        probedLinks: 0,
-        probedBrokenLinks: 0,
-        corsBlockedLinks: 0,
-        probedBrokenLinkDetails: [],
-      },
-    };
-  }
-
-  const contentLengthHeader = primaryRes.headers.get('content-length');
-  const declaredBytes = contentLengthHeader ? Number(contentLengthHeader) : NaN;
-  const primaryText =
-    Number.isFinite(declaredBytes) && declaredBytes > maxAssetBytes * 2
-      ? ''
-      : await primaryRes.text();
-
   let htmlContent = '';
-  let primaryFilePath = derivePrimaryFilePath(finalParsedUrl, contentKind.kind);
+  let primaryFilePath = githubRaw
+    ? githubRaw.filePath
+    : derivePrimaryFilePath(finalParsedUrl, contentKind.kind);
 
-  if (primaryText && primaryText.length <= maxAssetBytes * 2 && !primaryText.includes('\u0000')) {
-    if (contentKind.kind === 'html') {
-      htmlContent = primaryText;
+  const safePrimaryText =
+    primaryText.length > MAX_PRIMARY_TEXT_CHARS
+      ? primaryText.slice(0, MAX_PRIMARY_TEXT_CHARS)
+      : primaryText;
+
+  if (safePrimaryText && !safePrimaryText.includes('\u0000')) {
+    if (githubRaw) {
       usedPaths.add(primaryFilePath);
       files.push({
         path: primaryFilePath,
-        content: primaryText,
+        content: safePrimaryText,
+        language: detectLanguageFromPath(githubRaw.filePath),
+      });
+    } else if (contentKind.kind === 'html') {
+      htmlContent = safePrimaryText;
+      usedPaths.add(primaryFilePath);
+      files.push({
+        path: primaryFilePath,
+        content: safePrimaryText,
         language: 'html',
       });
     } else if (
@@ -525,34 +889,41 @@ export async function loadFromLiveUrl(
       usedPaths.add(primaryFilePath);
       files.push({
         path: primaryFilePath,
-        content: primaryText,
+        content: safePrimaryText,
         language: contentKind.language,
       });
     } else {
-      // text/plain, xml, or unlabeled response: only treat as HTML if it starts with HTML markup
-      const looksHtml = /^\s*(?:<!doctype\s+html|<html\b)/i.test(primaryText);
+      const looksHtml = /^\s*(?:<!doctype\s+html|<html\b)/i.test(safePrimaryText);
       if (looksHtml) {
         primaryFilePath = derivePrimaryFilePath(finalParsedUrl, 'html');
-        htmlContent = primaryText;
+        htmlContent = safePrimaryText;
         usedPaths.add(primaryFilePath);
         files.push({
           path: primaryFilePath,
-          content: primaryText,
+          content: safePrimaryText,
           language: 'html',
         });
       } else {
         usedPaths.add(primaryFilePath);
         files.push({
           path: primaryFilePath,
-          content: primaryText,
+          content: safePrimaryText,
           language: 'other',
         });
       }
     }
   }
 
-  // Inspect linked HTML assets (<script src>, <link rel="stylesheet" href>, <link rel="manifest" href>)
+  let siteContext: LiveSiteContext | undefined;
+
   if (htmlContent) {
+    siteContext = extractLiveSiteContext(
+      htmlContent,
+      finalParsedUrl,
+      primaryStatus,
+      fetchStrategy,
+    );
+
     const rawAssets = extractHtmlAssetUrls(htmlContent);
     const seenAssetUrls = new Set<string>();
     const candidateAssets: Array<{
@@ -586,8 +957,11 @@ export async function loadFromLiveUrl(
       candidateAssets.push({ resolvedUrl: resolved, kind: asset.kind });
     }
 
+    let relayAssetFetches = 0;
     for (const asset of candidateAssets) {
       const assetHref = asset.resolvedUrl.toString();
+      let assetFetched = false;
+
       try {
         const assetRes = await fetchWithTimeout(
           fetchFn,
@@ -598,168 +972,203 @@ export async function loadFromLiveUrl(
             credentials: 'omit',
             redirect: 'follow',
           },
-          timeoutMs,
+          Math.min(timeoutMs, 5000),
         );
-        if (assetRes.type === 'opaque') {
-          blockedAssets.push(assetHref);
-          continue;
+        if (assetRes.type !== 'opaque' && assetRes.ok) {
+          const assetKind = classifyContentType(assetRes.headers.get('content-type'));
+          if (assetKind.kind !== 'binary') {
+            const lenHeader = assetRes.headers.get('content-length');
+            if (!lenHeader || Number(lenHeader) <= maxAssetBytes) {
+              const body = await assetRes.text();
+              if (body.length <= maxAssetBytes && !body.includes('\u0000')) {
+                const language: ScannedFile['language'] =
+                  asset.kind === 'script'
+                    ? 'js'
+                    : asset.kind === 'stylesheet'
+                      ? 'css'
+                      : 'json';
+                const assetPath = deriveAssetFilePath(
+                  asset.resolvedUrl,
+                  finalParsedUrl.origin,
+                  asset.kind,
+                  usedPaths,
+                );
+                files.push({ path: assetPath, content: body, language });
+                assetFetched = true;
+              }
+            }
+          } else {
+            assetFetched = true;
+          }
         }
-        if (!assetRes.ok) {
-          continue;
-        }
-        const assetKind = classifyContentType(assetRes.headers.get('content-type'));
-        if (assetKind.kind === 'binary') {
-          continue;
-        }
-        const lenHeader = assetRes.headers.get('content-length');
-        if (lenHeader && Number(lenHeader) > maxAssetBytes) {
-          continue;
-        }
-        const body = await assetRes.text();
-        if (body.length > maxAssetBytes || body.includes('\u0000')) {
-          continue;
-        }
-
-        const language: ScannedFile['language'] =
-          asset.kind === 'script'
-            ? 'js'
-            : asset.kind === 'stylesheet'
-              ? 'css'
-              : 'json';
-
-        const assetPath = deriveAssetFilePath(
-          asset.resolvedUrl,
-          finalParsedUrl.origin,
-          asset.kind,
-          usedPaths,
-        );
-        files.push({
-          path: assetPath,
-          content: body,
-          language,
-        });
       } catch {
+        // Direct asset fetch failed (CORS)
+      }
+
+      if (
+        !assetFetched &&
+        fetchStrategy === 'public-cors-relay' &&
+        asset.kind === 'script' &&
+        asset.resolvedUrl.origin === finalParsedUrl.origin &&
+        relayAssetFetches < 4
+      ) {
+        relayAssetFetches++;
+        const relayAsset = await fetchViaPublicCorsRelay(
+          fetchFn,
+          assetHref,
+          Math.min(timeoutMs, 5000),
+        );
+        if (
+          relayAsset &&
+          relayAsset.body.length <= maxAssetBytes &&
+          !relayAsset.body.includes('\u0000')
+        ) {
+          const assetPath = deriveAssetFilePath(
+            asset.resolvedUrl,
+            finalParsedUrl.origin,
+            asset.kind,
+            usedPaths,
+          );
+          files.push({ path: assetPath, content: relayAsset.body, language: 'js' });
+          assetFetched = true;
+        }
+      }
+
+      if (!assetFetched) {
         blockedAssets.push(assetHref);
       }
     }
 
-    // Probe same-origin <a href> links with HEAD (fallback GET on 405)
-    const htmlLinks = extractHtmlLinks(htmlContent);
-    const seenProbeUrls = new Set<string>();
-    const probeTargets: Array<{
-      resolvedUrl: string;
-      line: number;
-      snippet: string;
-    }> = [];
+    // Probe same-origin <a href> links directly only when the origin itself allowed direct CORS
+    if (fetchStrategy === 'direct') {
+      const htmlLinks = extractHtmlLinks(htmlContent);
+      const seenProbeUrls = new Set<string>();
+      const probeTargets: Array<{
+        resolvedUrl: string;
+        line: number;
+        snippet: string;
+      }> = [];
 
-    for (const link of htmlLinks) {
-      if (probeTargets.length >= maxLinkProbes) break;
-      if (link.tagName !== 'a' || link.attrName !== 'href') continue;
+      for (const link of htmlLinks) {
+        if (probeTargets.length >= maxLinkProbes) break;
+        if (link.tagName !== 'a' || link.attrName !== 'href') continue;
 
-      const rawHref = link.url.trim();
-      if (
-        !rawHref ||
-        rawHref.startsWith('#') ||
-        rawHref.startsWith('mailto:') ||
-        rawHref.startsWith('tel:') ||
-        rawHref.startsWith('javascript:') ||
-        rawHref.startsWith('data:') ||
-        rawHref.startsWith('blob:')
-      ) {
-        continue;
+        const rawHref = link.url.trim();
+        if (
+          !rawHref ||
+          rawHref.startsWith('#') ||
+          rawHref.startsWith('mailto:') ||
+          rawHref.startsWith('tel:') ||
+          rawHref.startsWith('javascript:') ||
+          rawHref.startsWith('data:') ||
+          rawHref.startsWith('blob:')
+        ) {
+          continue;
+        }
+
+        let resolved: URL;
+        try {
+          resolved = new URL(rawHref, finalParsedUrl);
+        } catch {
+          continue;
+        }
+
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+          continue;
+        }
+        if (resolved.origin !== finalParsedUrl.origin) {
+          continue;
+        }
+
+        const resolvedKey = resolved.toString();
+        if (seenProbeUrls.has(resolvedKey)) continue;
+        seenProbeUrls.add(resolvedKey);
+
+        probeTargets.push({
+          resolvedUrl: resolvedKey,
+          line: link.line,
+          snippet: link.snippet,
+        });
       }
 
-      let resolved: URL;
-      try {
-        resolved = new URL(rawHref, finalParsedUrl);
-      } catch {
-        continue;
-      }
-
-      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
-        continue;
-      }
-      if (resolved.origin !== finalParsedUrl.origin) {
-        continue;
-      }
-
-      const resolvedKey = resolved.toString();
-      if (seenProbeUrls.has(resolvedKey)) continue;
-      seenProbeUrls.add(resolvedKey);
-
-      probeTargets.push({
-        resolvedUrl: resolvedKey,
-        line: link.line,
-        snippet: link.snippet,
-      });
-    }
-
-    for (const target of probeTargets) {
-      probedLinks++;
-      try {
-        let probeRes = await fetchWithTimeout(
-          fetchFn,
-          target.resolvedUrl,
-          {
-            method: 'HEAD',
-            mode: 'cors',
-            credentials: 'omit',
-            redirect: 'follow',
-          },
-          timeoutMs,
-        );
-
-        if (probeRes.status === 405) {
-          probeRes = await fetchWithTimeout(
+      for (const target of probeTargets) {
+        probedLinks++;
+        try {
+          let probeRes = await fetchWithTimeout(
             fetchFn,
             target.resolvedUrl,
             {
-              method: 'GET',
+              method: 'HEAD',
               mode: 'cors',
               credentials: 'omit',
               redirect: 'follow',
             },
             timeoutMs,
           );
-        }
 
-        if (probeRes.type === 'opaque') {
+          if (probeRes.status === 405) {
+            probeRes = await fetchWithTimeout(
+              fetchFn,
+              target.resolvedUrl,
+              {
+                method: 'GET',
+                mode: 'cors',
+                credentials: 'omit',
+                redirect: 'follow',
+              },
+              timeoutMs,
+            );
+          }
+
+          if (probeRes.type === 'opaque') {
+            corsBlockedLinks++;
+            continue;
+          }
+
+          if (probeRes.status >= 400) {
+            probedBrokenLinks++;
+            probedBrokenLinkDetails.push({
+              url: target.resolvedUrl,
+              status: probeRes.status,
+              filePath: primaryFilePath,
+              line: target.line,
+              snippet: target.snippet,
+            });
+          }
+        } catch {
           corsBlockedLinks++;
-          continue;
         }
-
-        if (probeRes.status >= 400) {
-          probedBrokenLinks++;
-          probedBrokenLinkDetails.push({
-            url: target.resolvedUrl,
-            status: probeRes.status,
-            filePath: primaryFilePath,
-            line: target.line,
-            snippet: target.snippet,
-          });
-        }
-      } catch {
-        corsBlockedLinks++;
       }
     }
   }
 
-  const hasPartialCors = blockedAssets.length > 0;
+  const hasPartialCors = blockedAssets.length > 0 && fetchStrategy === 'direct';
   const corsStatus: LiveCorsStatus = hasPartialCors ? 'partial-cors' : 'accessible';
 
   const summaryParts: string[] = [
-    `Inspected ${finalUrlString} (HTTP ${primaryRes.status}, ${files.length} accessible file${files.length === 1 ? '' : 's'}).`,
+    fetchStrategy === 'public-cors-relay'
+      ? `Inspected ${finalUrlString} via public CORS relay (${RELAY_HOST}, ${files.length} file${files.length === 1 ? '' : 's'}).`
+      : fetchStrategy === 'github-raw'
+        ? `Inspected raw GitHub file ${primaryFilePath} (${files.length} file).`
+        : `Inspected ${finalUrlString} (HTTP ${primaryStatus ?? 200}, ${files.length} accessible file${files.length === 1 ? '' : 's'}).`,
   ];
-  if (hasPartialCors) {
+
+  if (fetchStrategy === 'public-cors-relay') {
+    summaryParts.push(
+      'Direct browser Fetch was blocked by origin CORS, so HTML and same-origin scripts were retrieved via the public relay; origin-only response headers remain unexposed.',
+    );
+  } else if (hasPartialCors) {
     summaryParts.push(
       `Browser CORS blocked reading ${blockedAssets.length} linked asset${blockedAssets.length === 1 ? '' : 's'}.`,
     );
   }
-  if (corsRestrictedHeaders.length > 0) {
+
+  if (fetchStrategy === 'direct' && corsRestrictedHeaders.length > 0) {
     summaryParts.push(
       `${corsRestrictedHeaders.length} response header${corsRestrictedHeaders.length === 1 ? ' is' : 's are'} either absent or hidden from client-side Fetch by browser CORS / Access-Control-Expose-Headers rules.`,
     );
   }
+
   if (probedLinks > 0) {
     summaryParts.push(
       `Probed ${probedLinks} same-origin link${probedLinks === 1 ? '' : 's'} (${probedBrokenLinks} broken, ${corsBlockedLinks} CORS/network blocked).`,
@@ -774,6 +1183,9 @@ export async function loadFromLiveUrl(
       finalUrl: finalUrlString,
       corsStatus,
       corsBlocked: hasPartialCors,
+      fetchStrategy,
+      relayHost,
+      siteContext,
       summaryMessage: summaryParts.join(' '),
       accessibleHeaders,
       corsRestrictedHeaders,

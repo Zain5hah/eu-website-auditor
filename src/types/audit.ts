@@ -79,6 +79,32 @@ export type LiveCorsStatus =
   | 'cors-blocked'
   | 'network-error';
 
+export type LiveFetchStrategy = 'direct' | 'github-raw' | 'public-cors-relay';
+
+export interface LiveSiteContext {
+  pageTitle: string | null;
+  metaDescription: string | null;
+  language: string | null;
+  protocol: 'HTTPS' | 'HTTP';
+  httpStatus: number | null;
+  htmlBytes: number;
+  detectedStack: string[];
+  trackingSignals: string[];
+  inlineScriptCount: number;
+  externalScriptCount: number;
+  stylesheetCount: number;
+  formCount: number;
+  insecureFormCount: number;
+  iframeCount: number;
+  internalLinkCount: number;
+  externalLinkCount: number;
+  thirdPartyDomains: string[];
+  hasMetaCsp: boolean;
+  hasViewport: boolean;
+  hasCanonical: boolean;
+  contextSummary: string;
+}
+
 export interface LiveHeaderInspection {
   name: string;
   value: string | null;
@@ -106,6 +132,9 @@ export interface LiveAuditMetadata {
   probedBrokenLinks: number;
   corsBlockedLinks: number;
   probedBrokenLinkDetails?: LiveBrokenLinkDetail[];
+  fetchStrategy?: LiveFetchStrategy;
+  relayHost?: string;
+  siteContext?: LiveSiteContext;
 }
 
 export interface AuditReport {

@@ -75,6 +75,7 @@ function inspectLiveResponseHeaders(
   primaryFilePath: string,
 ): AuditFinding[] {
   const findings: AuditFinding[] = [];
+  const isRelay = liveAudit.fetchStrategy === 'public-cors-relay';
 
   for (const header of liveAudit.accessibleHeaders) {
     if (header.status !== 'present' || header.value === null) {
@@ -84,7 +85,7 @@ function inspectLiveResponseHeaders(
     const nameLower = header.name.toLowerCase();
     const val = header.value.trim();
 
-    if (nameLower === 'access-control-allow-origin' && val === '*') {
+    if (nameLower === 'access-control-allow-origin' && val === '*' && !isRelay) {
       findings.push({
         id: `live-header-cors-${findings.length}`,
         ruleId: 'cors-csp-headers',

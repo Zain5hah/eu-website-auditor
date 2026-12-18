@@ -59,8 +59,30 @@ export function exportReportAsMarkdown(report: AuditReport): string {
     lines.push('');
     lines.push(`- **Target URL:** \`${live.targetUrl}\``);
     lines.push(`- **Final URL:** \`${live.finalUrl}\``);
+    if (live.fetchStrategy) {
+      lines.push(`- **Fetch Strategy:** \`${live.fetchStrategy}\`${live.relayHost ? ` (${live.relayHost})` : ''}`);
+    }
     lines.push(`- **CORS Status:** \`${live.corsStatus}\` (Blocked: ${live.corsBlocked ? 'Yes' : 'No'})`);
     lines.push(`- **Summary:** ${live.summaryMessage}`);
+    if (live.siteContext) {
+      const ctx = live.siteContext;
+      lines.push('');
+      lines.push(`### Website Context`);
+      if (ctx.pageTitle) lines.push(`- **Page Title:** ${ctx.pageTitle}`);
+      if (ctx.metaDescription) lines.push(`- **Description:** ${ctx.metaDescription}`);
+      lines.push(`- **Protocol:** ${ctx.protocol}${ctx.language ? ` | **Language:** ${ctx.language}` : ''}`);
+      if (ctx.detectedStack.length > 0) {
+        lines.push(`- **Detected Stack:** ${ctx.detectedStack.join(', ')}`);
+      }
+      if (ctx.trackingSignals.length > 0) {
+        lines.push(`- **Tracking Signals:** ${ctx.trackingSignals.join(', ')}`);
+      }
+      if (ctx.thirdPartyDomains.length > 0) {
+        lines.push(`- **Third-Party Domains (${ctx.thirdPartyDomains.length}):** ${ctx.thirdPartyDomains.join(', ')}`);
+      }
+      lines.push(`- **Context Summary:** ${ctx.contextSummary}`);
+      lines.push('');
+    }
     lines.push(
       `- **Live Link Probes:** ${live.probedLinks} probed, ${live.probedBrokenLinks} broken (HTTP >= 400), ${live.corsBlockedLinks} CORS/network blocked`,
     );
